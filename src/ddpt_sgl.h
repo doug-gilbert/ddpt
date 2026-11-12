@@ -41,6 +41,27 @@
 #include "ddpt.h"
 
 
+struct sgl_stats {
+    bool last_degen;
+    bool not_mono_asc;  /* negated so zeroed default is mono_asc */
+    bool not_mono_desc; /* LBAn+1 < (LBAn + NUMn - 1) while (NUMn > 0) */
+    bool fragmented;    /* false if monotonic and all LBAs between highest
+                         * and lowest are transferred once (i.e no holes) */
+    int num_degen;
+    int elems;  /* because of degen_mask may have < sge_p array elements */
+    int64_t sum;        /* sum of number_of_blocks (NUM) fields in sgl */
+    uint64_t lowest_lba;
+    uint64_t highest_lba;
+};
+
+struct cl_sgl_stats {
+    struct sgl_stats a_stats;
+    struct sgl_stats b_stats;
+};
+
+/* struct sgl_info_t is defined in ddpt.h . It holds one scatter gather list
+ * and its associated metadata */
+
 struct split_fn_fp {
     // constructor
     split_fn_fp(const char * fn, FILE * a_fp) : out_fn(fn), fp(a_fp) {}
@@ -50,9 +71,9 @@ public:
 };
 
 struct sgl_opts_t {
-    bool append2iaf;	/* to Index Array filename (overwrite if false) */
+    bool append2iaf;    /* to Index Array filename (overwrite if false) */
     bool append2out_f;  /* to out_fn (overwrite if false) */
-    bool chs_given;	/* Cylinder:Head:Sector */
+    bool chs_given;     /* Cylinder:Head:Sector */
     bool div_lba_only;
     bool div_num_only;
     bool elem_given;
@@ -79,8 +100,9 @@ struct sgl_opts_t {
     int verbose;
     const char * b_sgl_arg;
     const char * iaf;           /* index array filename */
-    const char * out_fn;	/* output filename (from --out=O_SGL) */
+    const char * out_fn;        /* output filename (from --out=O_SGL) */
     const char * fne;   /* file name extension (part of filename after '.') */
+    const char * get_lba_js_fn; /* filename with sg_get_lba_status JSON */
     struct chs_t chs;
     struct cl_sgl_stats ab_sgl_stats;
     std::string cmd_line;
@@ -88,5 +110,7 @@ struct sgl_opts_t {
     std::vector<struct split_fn_fp> split_out_fns;
     std::vector<struct split_fn_fp> b_split_out_fns; /* 'b' side for tsplit */
 };
+
+void pr_statistics(const sgl_stats & sst, FILE * fp);
 
 #endif /* end of ifndef DDPT_SGL_H */

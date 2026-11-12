@@ -6,8 +6,8 @@
  *
  */
 
-#ifndef DDPT_CPP_COM_H
-#define DDPT_CPP_COM_H
+#ifndef DDPT_CXX_COM_H
+#define DDPT_CXX_COM_H
 
 /* This is a C++ header file for the ddpt_sgl and ddpt_sparse utilities.
  * See ddpt_sgl.cpp and ddpt_spare.cpp for more information.
@@ -38,11 +38,6 @@
 #include "ddpt.h"
 
 typedef std::vector<struct scat_gath_elem> sgl_vect;
-
-static const uint8_t EXTENT_TYPE_UNKN { };   /* unknown, probably mapped */
-static const uint8_t EXTENT_TYPE_MAPPED { };
-static const uint8_t EXTENT_TYPE_UNMAPPED { };
-static const uint8_t EXTENT_TYPE_ANCHORED { };
 
 
 /* An LBA extent is a contiguous number of logical blocks starting
@@ -87,54 +82,14 @@ public:
 
     // If LBA(this) == LBA(a_lbae) then return true if
     // num(this) < num(a_lbae)
-    bool operator< (const lba_extent_w_typ & a_lbae) const noexcept
-        {
-            if (lba < a_lbae.lba)
-                return true;
-            else if (lba > a_lbae.lba)
-                return false;
-            else if (num < a_lbae.num)
-                return true;
-            else
-                return false;
-        }
-    bool operator< (const scat_gath_elem & a_sge) const noexcept
-        {
-            lba_extent_w_typ a_lbae { a_sge };
+    bool operator< (const lba_extent_w_typ & a_lbae) const noexcept;
+    bool operator< (const scat_gath_elem & a_sge) const noexcept;
+    bool lesser_lba_than(const lba_extent_w_typ & a_lbae) const noexcept;
 
-            return lba < a_lbae.lba;
-        }
-    bool lesser_lba_than(const lba_extent_w_typ & a_lbae) const noexcept
-        { return (lba < a_lbae.lba); }
-
-    uint64_t last_lba() const noexcept { return lba + num; }
-    bool degenerate() const noexcept { return lba == 0; }
-    bool overlap(const lba_extent_w_typ & a_lbae) const noexcept
-        {
-            if (degenerate() || a_lbae.degenerate())
-                return false;
-            if (lba == a_lbae.lba)
-                return true;
-            if (lba < a_lbae.lba) {
-                if (lba + num >= a_lbae.lba)
-                    return true;
-            } else {
-                if (a_lbae.lba + a_lbae.num >= lba)
-                    return true;
-            }
-            return false;
-        }
-    bool includes(const lba_extent_w_typ & a_lbae) const noexcept
-        {
-            uint64_t my_last { last_lba() };
-            uint64_t a_last { a_lbae.last_lba() };
-
-            if (lba < a_lbae.lba)
-                return false;
-            else if (my_last > a_last)
-                return false;
-            return true;
-        }
+    uint64_t last_lba() const noexcept;
+    bool degenerate() const noexcept;
+    bool overlap(const lba_extent_w_typ & a_lbae) const noexcept;
+    bool includes(const lba_extent_w_typ & a_lbae) const noexcept;
 
 private:
     /*
@@ -143,15 +98,53 @@ private:
      */
 };
 
-void pr_statistics(const sgl_stats & sst, FILE * fp);
+// sgl_desc objects hold a scatter gather list (as a std::vector ) and
+// associated data.
+struct sgl_desc {
+public:
+    explicit sgl_desc() noexcept { }
+
+    sgl_desc(const sgl_desc & oth) noexcept
+             : v_(oth.v_), index_arr_(oth.index_arr_) { }
+
+    sgl_desc & operator= (const sgl_desc & rhs) noexcept
+             { v_ = rhs.v_; index_arr_ = rhs.index_arr_; return *this; }
+
+    sgl_vect & get_sgl() { return v_; }
+    const sgl_vect & get_sgl() const { return v_; }
+
+    uint32_t bs() const { return bs_; }
+    void set_bs(uint32_t bs) { bs_ = bs; }
+
+    size_t size() const { return v_.size(); }
+    size_t size_ia() const { return index_arr_.size(); }
+
+    void clear() { v_.clear(); index_arr_.clear(); }
+
+    void append(const lba_extent_w_typ & sge) { v_.push_back(sge); }
+
+    void sort2index_arr(int sort_cmp_val, int vb = 0);
+
+private:
+    sgl_vect v_;
+
+    std::vector<int> index_arr_;
+
+    uint32_t bs_ {512};
+};
+
 
 void pr_sgl(const struct scat_gath_elem * first_elemp, int num_elems,
             bool in_hex, FILE * fp);
 
 typedef bool (*cmp_f_t)(const sgl_vect & sgl, int lhs, int rhs);
 
+// Compare sgl_vect[lhs] with sgl_vect[rhs] so a sort will have LBAs in
+// ascending order
 bool cmp_asc_lba(const sgl_vect & sgl, int lhs, int rhs);
 
+// Compare sgl_vect[lhs] with sgl_vect[rhs] so a sort will have LBAs in
+// descending order
 bool cmp_des_lba(const sgl_vect & sgl, int lhs, int rhs);
 
 bool cmp_asc_num(const sgl_vect & sgl, int lhs, int rhs);
@@ -164,53 +157,25 @@ struct indir_comp_t {
     indir_comp_t(const sgl_vect & a_sgl, int typ) : sgl(a_sgl)
         {
             switch (typ) {
-#if 1
             case 1: cmp_f = cmp_des_lba; break;
             case 2: cmp_f = cmp_asc_num; break;
             case 3: cmp_f = cmp_des_num; break;
             case 0: default: cmp_f = cmp_asc_lba; break;
-#else
-            case 1: cmp_f = &indir_comp_t::des_lba; break;
-            case 2: cmp_f = &indir_comp_t::asc_num; break;
-            case 3: cmp_f = &indir_comp_t::des_num; break;
-            case 0: default: cmp_f = &indir_comp_t::asc_lba; break;
-#endif
             }
         }
 
     bool operator()(int lhs, int rhs) const
-#if 1
         { return cmp_f(sgl, lhs, rhs); }
-#else
-        { return (this->*cmp_f)(lhs, rhs); }
-#endif
 private:
     const sgl_vect & sgl;
 
-#if 1
-
     cmp_f_t cmp_f;
-
-#else
-
-    // typedef bool (indir_comp_t::*cmp_f_t)(int lhs, int rhs) const;
-
-    bool (indir_comp_t:: * cmp_f)(int lhs, int rhs) const;
-
-    bool asc_lba(int lhs, int rhs) const
-        { return sgl[lhs].lba < sgl[rhs].lba; }
-    bool des_lba(int lhs, int rhs) const
-        { return sgl[lhs].lba > sgl[rhs].lba; }
-    bool asc_num(int lhs, int rhs) const
-        { return sgl[lhs].num < sgl[rhs].num; }
-    bool des_num(int lhs, int rhs) const
-        { return sgl[lhs].num > sgl[rhs].num; }
-#endif
 };
 
 bool non_overlap_check(const sgl_vect & sgl, const char * id_str, bool quiet);
 
-// Do any sgl elements have a num > UINT32_MAX. Returns false if sgl empty.
+// Do any sgl elements have a num > DDPT_LBAE_NUM_MAX [2^56 - 3].
+// Returns false if sgl empty.
 bool any_large_sgl_elems(const sgl_vect & sgl);
 
 #define SGL_U32_TRIM 15
@@ -240,4 +205,4 @@ void rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
                         sgl_vect & out_t_sgl, int do_hex, int vb);
 
 
-#endif  /* DDPT_CPP_COM_H guard against multiple includes */
+#endif  /* DDPT_CXX_COM_H guard against multiple includes */

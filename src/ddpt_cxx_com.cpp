@@ -6,7 +6,7 @@
  *
  */
 
-/* ddpt_cpp_com.cpp is a helper (holding common functions) for the two
+/* ddpt_cxx_com.cpp is a helper (holding common functions) for the two
  * C++ utilities in this repository: ddpt_sgl and ddpt_sparse . Note those
  * two C++ utilities also use the C source helper file: ddpt_com.c .
  */
@@ -55,11 +55,79 @@
 #include "sg_unaligned.h"
 #include "sg_pr2serr.h"
 
-#include "ddpt_cpp_com.h"
+#include "ddpt_cxx_com.h"
 #include "ddpt_sgl.h"
 
 using namespace std;
 // using namespace std::chrono;
+
+
+// num(this) < num(a_lbae)
+bool lba_extent_w_typ::operator< (const lba_extent_w_typ & a_lbae) const
+                                 noexcept
+{
+    if (lba < a_lbae.lba)
+        return true;
+    else if (lba > a_lbae.lba)
+        return false;
+    else if (num < a_lbae.num)
+        return true;
+    else
+        return false;
+}
+
+bool lba_extent_w_typ::operator< (const scat_gath_elem & a_sge) const noexcept
+{
+    lba_extent_w_typ a_lbae { a_sge };
+
+    return lba < a_lbae.lba;
+}
+
+bool lba_extent_w_typ::lesser_lba_than(const lba_extent_w_typ & a_lbae)
+                                      const noexcept
+{
+    return (lba < a_lbae.lba);
+}
+
+uint64_t lba_extent_w_typ::last_lba() const noexcept
+{
+    return lba + num;
+}
+
+bool lba_extent_w_typ::degenerate() const noexcept
+{
+    return lba == 0;
+}
+
+bool lba_extent_w_typ::overlap(const lba_extent_w_typ & a_lbae) const
+                              noexcept
+{
+    if (degenerate() || a_lbae.degenerate())
+        return false;
+    if (lba == a_lbae.lba)
+        return true;
+    if (lba < a_lbae.lba) {
+        if (lba + num >= a_lbae.lba)
+            return true;
+    } else {
+        if (a_lbae.lba + a_lbae.num >= lba)
+            return true;
+    }
+    return false;
+}
+
+bool lba_extent_w_typ::includes(const lba_extent_w_typ & a_lbae) const
+                               noexcept
+{
+    uint64_t my_last { last_lba() };
+    uint64_t a_last { a_lbae.last_lba() };
+
+    if (lba < a_lbae.lba)
+        return false;
+    else if (my_last > a_last)
+        return false;
+    return true;
+}
 
 // Compare (for ascending order) between the LBAs in two elements in the
 // same scatter gather list. Returns true if LBA(lhs) < LBA(rhs) .
@@ -89,6 +157,11 @@ bool
 cmp_des_num(const sgl_vect & sgl, int lhs, int rhs)
 {
     return sgl[lhs].num > sgl[rhs].num;
+}
+
+void sgl_desc::sort2index_arr(int sort_cmp_val, int vb)
+{
+    sort_based_on(v_, index_arr_, sort_cmp_val, vb);
 }
 
 /* Print statistics (to stdout) */
@@ -124,15 +197,16 @@ pr_sgl(const struct scat_gath_elem * first_elemp, int num_elems, bool in_hex,
     if (NULL == fp)
         fp = stdout;
     fprintf(fp, "Scatter gather list, number of elements: %d\n", num_elems);
-    fprintf(fp, "    Logical Block Address   Number of blocks\n");
+    fprintf(fp, "    Logical Block Address   Number of blocks   lbae_typ\n");
     for (int k = 0; k < num_elems; ++k, ++sgep) {
         if (in_hex) {
             snprintf(lba_str, sizeof(lba_str), "0x%" PRIx64, sgep->lba);
             snprintf(num_str, sizeof(num_str), "0x%" PRIx64, sgep->num);
-            fprintf(fp, "    %-14s          %-12s\n", lba_str, num_str);
+            fprintf(fp, "    %-14s          %-12s  0x%02x\n",
+                    lba_str, num_str, sgep->lbae_typ);
         } else
-            fprintf(fp, "    %-14" PRIu64 "          %-12" PRIu64"\n",
-                    sgep->lba, sgep->num);
+            fprintf(fp, "    %-14" PRIu64 "          %-12" PRIu64 "    "
+                    "     0x%02x\n", sgep->lba, sgep->num, sgep->lbae_typ);
     }
 }
 
@@ -389,8 +463,12 @@ do_write2iaf(const vector<int> & index_arr, struct sgl_opts_t * op)
     return res;
 }
 
-/* Ascending stable sort of sort_sgl based on LBA with result as an index
- * array that can be used elsewhere to re-arrange the elements of sort_sgl. */
+/* A stable sort of sort_sgl based on LBA with result as an index array that
+ * can be used elsewhere to re-arrange the elements of sort_sgl. Whether the
+ * sort is ascending/descending and based on LBA/num_in_extent is controlled
+ * by 'sort_cmp_val' (e.g. 0 --> ascending based on LBA). An example if
+ * sort_sgl is already sorted, then the index_arr will be the Iota function:
+ * 0, 1, 2, ... n-1 . */
 void
 sort_based_on(const sgl_vect & sort_sgl, vector<int> & index_arr,
               int sort_cmp_val, int vb)
@@ -426,7 +504,7 @@ rearrange_sgl(const sgl_vect & in_sgl, const vector<int> & index_arr,
     int indx;
     int in_sz = in_sgl.size();
     int index_arr_sz = index_arr.size();
-    struct scat_gath_elem a_sge;
+    // struct scat_gath_elem a_sge;
 
     for (int k = 0; k < index_arr_sz; ++k) {
         indx = index_arr[k];
@@ -441,14 +519,16 @@ rearrange_sgl(const sgl_vect & in_sgl, const vector<int> & index_arr,
                     pr2serr("%s: negative index %d exceeds in_sgl.size=%d, "
                             "ignore\n", __func__, indx, in_sz);
             } else {
-                a_sge.lba = in_sgl[in_sz - indx].lba;
-                a_sge.num = in_sgl[in_sz - indx].num;
-                out_sgl.push_back(a_sge);
+                // a_sge.lba = in_sgl[in_sz - indx].lba;
+                // a_sge.num = in_sgl[in_sz - indx].num;
+                // out_sgl.push_back(a_sge);
+                out_sgl.push_back(in_sgl[in_sz - indx]);
             }
         } else {
-            a_sge.lba = in_sgl[indx].lba;
-            a_sge.num = in_sgl[indx].num;
-            out_sgl.push_back(a_sge);
+            // a_sge.lba = in_sgl[indx].lba;
+            // a_sge.num = in_sgl[indx].num;
+            // out_sgl.push_back(a_sge);
+            out_sgl.push_back(in_sgl[indx]);
         }
     }
 }
@@ -469,8 +549,12 @@ rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
     const struct scat_gath_elem * t_sgep;
     sgl_vect indir_t_sgl;
     struct sgl_iter_t iter;
-    struct scat_gath_elem w_sge;
+    struct scat_gath_elem w_sge { };
 
+    if (vb > 1)
+        pr2serr("%s: twin_sgl.size=%d, ref_sgl.size=%d, "
+                "ref_index_arr.size=%zu\n", __func__, twin_sz, ref_sz,
+                ref_index_arr.size());
     /* Build indirect sgl that points into twin_sgl based on breaks in the
      * ref_sgl. indir_t_sgl will have one more element than ref_sgl. Range
      * in twin_sgl corresponding to ref_sgl[n] is
@@ -478,8 +562,9 @@ rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
      * That is a half open interval. */
     t_sgep = twin_sgl.data();
     sgl_iter_init(&iter, (struct scat_gath_elem *)t_sgep, twin_sz);
-    w_sge.lba = 0;
-    w_sge.num = 0;
+    // w_sge.lba = 0;
+    // w_sge.num = 0;
+    w_sge.lbae_typ = EXTENT_TYPE_INDEX;
     indir_t_sgl.push_back(w_sge);
     for (k = 0; k < ref_sz; ++k) {
         num = ref_sgl[k].num;
@@ -494,6 +579,7 @@ rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
                            stderr);
         w_sge.lba = iter.it_e_ind;
         w_sge.num = iter.it_bk_off;
+        w_sge.lbae_typ = EXTENT_TYPE_INDEX;
         indir_t_sgl.push_back(w_sge);
     }
     if (vb > 1) {
@@ -518,6 +604,7 @@ rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
         w_sge.lba = lba + i_num;
         if (0 == num) {
             w_sge.num = 0;
+            w_sge.lbae_typ = EXTENT_TYPE_INDEX;
             out_t_sgl.push_back(w_sge);
             continue;
         }
@@ -527,16 +614,19 @@ rearrange_twin_sgl(const sgl_vect & twin_sgl, const sgl_vect & ref_sgl,
                 if (j <= (int)num) {
                     if (j > 0) {
                         w_sge.num = j;
+                        w_sge.lbae_typ = EXTENT_TYPE_INDEX;
                         out_t_sgl.push_back(w_sge);
                     }
-                    ++i_elem_ind;
+                    // ++i_elem_ind;
                     lba = (t_sgep + i_elem_ind)->lba;
                     t_num = (t_sgep + i_elem_ind)->num;
+                    ++i_elem_ind;
                     i_num = 0;
                     w_sge.lba = lba;
                     num -= j;
                 } else {    /* j > num, so finishing */
                     w_sge.num = num;
+                    w_sge.lbae_typ = EXTENT_TYPE_INDEX;
                     out_t_sgl.push_back(w_sge);
                     num = 0;
                 }
@@ -557,28 +647,38 @@ void
 sort2o_sgl(const sgl_vect & sort_sgl, const sgl_vect & twin_sgl,
            sgl_vect & out_sgl, sgl_vect & out_t_sgl, struct sgl_opts_t * op)
 {
+    bool used_sort = false;
     int vb = op->verbose;
     vector<int> index_arr(sort_sgl.size());
 
     sort_based_on(sort_sgl, index_arr, op->sort_cmp_val, vb);
-    if (op->out_fn)
+    if (op->out_fn) {
         rearrange_sgl(sort_sgl, index_arr, out_sgl, vb > 2);
-    if (op->iaf)
+        used_sort = true;
+    }
+    if (op->iaf) {
         do_write2iaf(index_arr, op);
-    if (twin_sgl.size() > 0)
+        used_sort = true;
+    }
+    if (twin_sgl.size() > 0) {
         rearrange_twin_sgl(twin_sgl, sort_sgl, index_arr, out_t_sgl,
                            op->do_hex, vb);
+        used_sort = true;
+    }
+    if (! used_sort)
+        rearrange_sgl(sort_sgl, index_arr, out_sgl, vb > 2);
 }
 
-// Scans sgl stopping and returning true if an element has a 'num' >
-// UINT32_MAX. Otherwise when the end of sgl is reached it returns false.
+// Scans sgl, stopping and returning true if an element has a 'num' >
+// DDPT_LBAE_NUM_MAX. Otherwise when the end of sgl is reached it returns
+// false.
 bool
 any_large_sgl_elems(const sgl_vect & sgl)
 {
     int sz = sgl.size();
 
     for (int k = 0; k < sz; ++k) {
-        if (sgl[k].num > UINT32_MAX)
+        if (sgl[k].num > DDPT_LBAE_NUM_MAX)
             return true;
     }
     return false;
@@ -603,7 +703,6 @@ sgl_expand2smooth(const sgl_vect & i_sgl, sgl_vect o_sgl)
             o_sgl.push_back(i_sgl[k]);
         else {
             uint64_t lba = i_sgl[k].lba;
-            uint64_t num = i_sgl[k].num;
             uint64_t rem = trimmed_u32;
             uint32_t n = 0;
             const uint8_t lbae_typ = i_sgl[k].lbae_typ;

@@ -51,8 +51,8 @@ ddptctl_SOURCES =	ddptctl.c \
 ddpt_sgl_SOURCES =	ddpt_sgl.cpp \
 			ddpt.h	\
 			ddpt_com.c \
-			ddpt_cpp_com.cpp \
-			ddpt_cpp_com.h \
+			ddpt_cxx_com.cpp \
+			ddpt_cxx_com.h \
 			ddpt_pt.c
 
 ddpt_sparse_SOURCES =	ddpt_sparse.cpp \
@@ -60,8 +60,8 @@ ddpt_sparse_SOURCES =	ddpt_sparse.cpp \
 			ddpt_com.c \
 			ddpt_cl.c \
 			ddpt_xcopy.c \
-			ddpt_cpp_com.cpp \
-			ddpt_cpp_com.h \
+			ddpt_cxx_com.cpp \
+			ddpt_cxx_com.h \
 			ddpt_pt.c
 
 sglib_SOURCES =         ../lib/sg_lib.c \

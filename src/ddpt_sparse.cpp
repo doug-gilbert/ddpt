@@ -66,7 +66,7 @@
 #include <inttypes.h>
 #include <sys/stat.h>
 
-static const char * ddpt_sparse_version_str = "0.98 20261028 [svn: r435]";
+static const char * ddpt_sparse_version_str = "0.98 20261112 [svn: r436]";
 
 static const char * my_name = "ddpt_sparse: ";
 
@@ -134,11 +134,6 @@ static const char * my_name = "ddpt_sparse: ";
 
 /* Used for outputting diagnostic messages for oflag=prealloc */
 #define PREALLOC_DEBUG 1
-
-static const uint8_t EXTENT_TYPE_UNKN { };   /* unknown, probably mapped */
-static const uint8_t EXTENT_TYPE_MAPPED { };
-static const uint8_t EXTENT_TYPE_UNMAPPED { };
-static const uint8_t EXTENT_TYPE_ANCHORED { };
 
 
 static int cp_read_of_pt(struct opts_t * op, struct cp_state_t * csp,

@@ -18,15 +18,16 @@ set ( sourcefiles_ddptctl
 
 set ( sourcefiles_ddpt_sgl
 	ddpt_sgl.cpp
-	ddpt_cpp_com.cpp
+	ddpt_cxx_com.cpp
 	ddpt_com.c
 	ddpt_pt.c
 	ddpt_xcopy.c
+	${CMAKE_SOURCE_DIR}/json_parser/yajson.h
 )
 
 set ( sourcefiles_ddpt_sparse
 	ddpt_sparse.cpp
-	ddpt_cpp_com.cpp
+	ddpt_cxx_com.cpp
 	ddpt_cl.c
 	ddpt_com.c
 	ddpt_pt.c
@@ -115,6 +116,11 @@ if ( BUILD_SHARED_LIBS )
 	l_common_inc_lib(ddpt)
 	l_common_inc_lib(ddptctl)
 	l_common_inc_lib(ddpt_sgl)
+        l_set_compile_options(ddpt)
+        l_set_compile_options(ddptctl)
+        l_set_compile_options(ddpt_sgl)
+        l_set_compile_options(ddpt_sparse)
+        target_include_directories(ddpt_sgl PRIVATE ${CMAKE_SOURCE_DIR}/json_parser)
 	l_common_inc_lib(ddpt_sparse)
 	# get following includes via svn:externals of sg3_utils include dir
 	# target_include_directories(ddpt PRIVATE ${SGUTILS_INCLUDE_DIRS})
@@ -132,7 +138,12 @@ if ( BUILD_SHARED_LIBS )
 	l_common_inc_lib(ddpt)
 	l_common_inc_lib(ddptctl)
 	l_common_inc_lib(ddpt_sgl)
+        target_include_directories(ddpt_sgl PRIVATE ${CMAKE_SOURCE_DIR}/json_parser)
 	l_common_inc_lib(ddpt_sparse)
+        l_set_compile_options(ddpt)
+        l_set_compile_options(ddptctl)
+        l_set_compile_options(ddpt_sgl)
+        l_set_compile_options(ddpt_sparse)
         target_link_libraries(ddpt)
         target_link_libraries(ddptctl)
         target_link_libraries(ddpt_sgl)
@@ -148,7 +159,12 @@ else ( BUILD_SHARED_LIBS )
     l_common_inc_lib(ddpt)
     l_common_inc_lib(ddptctl)
     l_common_inc_lib(ddpt_sgl)
+    target_include_directories(ddpt_sgl PRIVATE ${CMAKE_SOURCE_DIR}/json_parser)
     l_common_inc_lib(ddpt_sparse)
+    l_set_compile_options(ddpt)
+    l_set_compile_options(ddptctl)
+    l_set_compile_options(ddpt_sgl)
+    l_set_compile_options(ddpt_sparse)
     target_link_libraries(ddpt -static)
     target_link_libraries(ddptctl -static)
 

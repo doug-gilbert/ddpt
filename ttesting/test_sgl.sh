@@ -12,9 +12,10 @@
 # dpg 20260429
 
 VERBOSE="0"
-VERSION="1.03 20260611 [r426]"
+VERSION="1.04 20261111 [r436]"
 VB_ARG=""
 DDPT_SGL_OPTS=""
+VALGRIND=""
 SGL_OUT="/tmp/ddpt_sgl"
 
 
@@ -36,8 +37,8 @@ fi
 # Command line parser from:
 #   stackoverflow.com/questions/192249/how-do-i-parse-command-line-arguments-in-bash
 
-OPTIONS=a:hqvV
-LONGOPTIONS=arg:,help,quiet,verbose,version
+OPTIONS=a:hqvVx
+LONGOPTIONS=arg:,help,quiet,valgrind,verbose,version
 
 # -temporarily store output to be able to check for errors
 # -e.g. use “--options” parameter by name to activate quoting/enhanced mode
@@ -82,6 +83,10 @@ while true; do
             echo "${VERSION}"
             exit
             ;;
+        -x|--valgrind)
+            VALGRIND="valgrind -s --leak-check=full --show-leak-kinds=all --track-origins=yes --num-callers=30"
+            shift
+            ;;
         --)
             shift
             break
@@ -101,6 +106,7 @@ if [[ "${HELP}" ]] ; then
     echo "                    (e.g. '-a iflag=coe' )"
     echo "  --help|-h       outputs this usage message then exits"
     echo "  --quiet|-q      suppress output from ddpt_sgl calls"
+    echo "  --valgrind|-x    prefix ddpt_* calls with valgrind"
     echo -n "  --verbose|-v    increase verbosity in this script and"
     echo "ddpt_sgl calls"
     echo "  --version|-V    print out version number then exit"
@@ -140,30 +146,28 @@ fi
 
 
 # Copy command line sgl {{1,100k},} to /tmp/ddpt_sgl00.sgl
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A 1,100k --out=${SGL_OUT}00 --extension=sgl"
+echo -e "\n>> 1"
 set -x
-"${DDPT_SGL}" "${DDPT_SGL_OPTS}" -A 1,100k --out=${SGL_OUT}00 --extension=sgl ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A 1,100k --out=${SGL_OUT}00 --extension=sgl ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 2"
 # Split sgl in /tmp/ddpt_sgl00.sgl into 4 sgls with 3k interleave, output to
 # /tmp/ddpt_sgl[1-4].sgl
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -i 3k --out=${SGL_OUT} --extension=sgl --action=split_4"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}00.sgl -i 3k --out=${SGL_OUT} --extension=sgl --action=split_4 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -i 3k --out=${SGL_OUT} --extension=sgl --action=split_4 ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 3"
 # Use cat on first three split pieces:
-# echoerr "cat ${SGL_OUT}1.sgl ${SGL_OUT}2.sgl ${SGL_OUT}3.sgl > ${SGL_OUT}1_2_3.sgl"
 set -x
 cat ${SGL_OUT}1.sgl ${SGL_OUT}2.sgl ${SGL_OUT}3.sgl > ${SGL_OUT}1_2_3.sgl ; RES=$?
 set +x
@@ -171,34 +175,31 @@ if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 4"
 # Use --action=append to append last split file
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1_2_3.sgl -B @${SGL_OUT}4.sgl --out=${SGL_OUT}1234 --extension=sgl --action=append"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}1_2_3.sgl -B @${SGL_OUT}4.sgl --out=${SGL_OUT}1234 --extension=sgl --action=append ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1_2_3.sgl -B @${SGL_OUT}4.sgl --out=${SGL_OUT}1234 --extension=sgl --action=append ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 5"
 # Now check if reconstructed file is non-overlapping (it should be)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1234.sgl --non-overlap"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}1234.sgl --non-overlap ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1234.sgl --non-overlap ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 6"
 # Now check if original sgl is equal to reconstructed sgl (it shouldn't be)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=equal"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=equal ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=equal ; RES=$?
 set +x
 if [[ ${RES} -eq 36 ]] ; then
     echoerr "Expected false exit status (36) and got it"
@@ -206,111 +207,101 @@ else
     echoerr "Expected false exit status (36) but did _not_ get it"
     pr_exit_stat "${DDPT_SGL}" "${RES}"
 fi
-echoerr ""
 
+echo -e "\n>> 7"
 # Now check if original sgl is the same as reconstructed sgl (it should be)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=same"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=same ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}1234.sgl --action=same ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 8"
 # Now sort reconstructed sgl
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1234.sgl --out=${SGL_OUT}_sort --extension=sgl --action=sort"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}1234.sgl --out=${SGL_OUT}_sort --extension=sgl --action=sort ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}1234.sgl --out=${SGL_OUT}_sort --extension=sgl --action=sort ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 9"
 # Now check if original sgl is equal to sorted sgl (it should be)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}_sort.sgl --action=equal"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}00.sgl -B @${SGL_OUT}_sort.sgl --action=equal ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}00.sgl -B @${SGL_OUT}_sort.sgl --action=equal ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 10"
 # Now try out to-chs (to cylinders/heads/sectors)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A 0,10k --out=${SGL_OUT}_chs -e sgl --chs=768,16,255 -a to-chs"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A 0,10k --out=${SGL_OUT}_chs -e sgl --chs=768,16,255 -a to-chs ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A 0,10k --out=${SGL_OUT}_chs -e sgl --chs=768,16,255 -a to-chs -s ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 11"
 # Since to-chs mapping doesn't maintain ascending order, do a twin sort
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort -e sgl -a tsort"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort -e sgl -a tsort ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort -e sgl -a tsort ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 12"
 # Now use --elem=-1,0 to reverse that sort (with no --action)
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs_sort.sgl -o ${SGL_OUT}_chs_sort_rev -e sgl --elem=-1,0"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}_chs_sort.sgl -o ${SGL_OUT}_chs_sort_rev -e sgl --elem=-1,0 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs_sort.sgl -o ${SGL_OUT}_chs_sort_rev -e sgl --elem=-1,0 ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 13"
 # Do another twin sort, this time by NUM, ascending
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort_n -e sgl -a tsort -S 2"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort_n -e sgl -a tsort -S 2 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_chs.sgl -B 0,10k -o ${SGL_OUT}_chs_sort_n -e sgl -a tsort -S 2 ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 14"
 # Do a scale test, assume 4096 byte sectors, going to 512; scale by x8
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A 1,2,3,3,6,4 -o ${SGL_OUT}_scale_8 -e sgl -a scale_8"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A 1,2,3,3,6,4 -o ${SGL_OUT}_scale_8 -e sgl -a scale_8 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A 1,2,3,3,6,4 -o ${SGL_OUT}_scale_8 -e sgl -a scale_8 ; RES=$?
 set +x
 if [[ ${RES} -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 15"
 # Do a scale test, assume 512 byte sectors, going to 4096; scale by /8
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_scale_8.sgl -o ${SGL_OUT}_scale_back -e sgl -a scale_-8"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}_scale_8.sgl -o ${SGL_OUT}_scale_back -e sgl -a scale_-8 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_scale_8.sgl -o ${SGL_OUT}_scale_back -e sgl -a scale_-8 ; RES=$?
 set +x
 if [[ "${RES}" -ne 0 ]] ; then
     pr_exit_stat "${DDPT_SGL}" "${RES}"
     exit ${RES}
 fi
-echoerr ""
 
+echo -e "\n>> 16"
 # Do a divisible test, expect failure (36 ==> false) ; divisible by 8
-# echoerr "${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_scale_back.sgl -a divisible_8"
 set -x
-${DDPT_SGL} "${DDPT_SGL_OPTS}" -A @${SGL_OUT}_scale_back.sgl -a divisible_8 ; RES=$?
+${VALGRIND} ${DDPT_SGL} ${DDPT_SGL_OPTS} -A @${SGL_OUT}_scale_back.sgl -a divisible_8 ; RES=$?
 set +x
 if [[ "${RES}" -eq 36 ]] ; then
     echoerr "Expected false exit status (36) and got it"

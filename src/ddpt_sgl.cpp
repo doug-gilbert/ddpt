@@ -22,6 +22,7 @@
 // #include <chrono>
 // #include <atomic>
 #include <random>       /* iota() needs this */
+#include <fstream>
 
 /* Need _GNU_SOURCE for O_DIRECT */
 #ifndef _GNU_SOURCE
@@ -48,14 +49,17 @@
 #endif
 
 
-static const char * ddpt_sgl_version_str = "0.98 20261028 [svn: r435]";
+static const char * ddpt_sgl_version_str = "0.98 20261112 [svn: r436]";
 
 #include "sg_lib.h"
 #include "sg_unaligned.h"
 #include "sg_pr2serr.h"
 
 #include "ddpt_sgl.h"
-#include "ddpt_cpp_com.h"
+#include "ddpt_cxx_com.h"
+
+// Need lightweight JSON parser
+#include "yajson.h"
 
 using namespace std;
 // using namespace std::chrono;
@@ -96,6 +100,8 @@ static struct option long_options[] = {
     {"elem", required_argument, 0, 'E'},
     {"extension", required_argument, 0, 'e'},
     {"flexible", no_argument, 0, 'f'},
+    {"get-lba-js", required_argument, 0, 'g'},
+    {"get_lba_js", required_argument, 0, 'g'},
     {"help", no_argument, 0, 'h'},
     {"hex", no_argument, 0, 'H'},
     {"iaf", required_argument, 0, 'I'},
@@ -158,7 +164,8 @@ usage()
             "[--chs=CHS]\n"
             "                [--degen=DV] [--document] [--elem=SE[,LE]] "
             "[--extension=FNE]\n"
-            "                [--flexible] [--help] [--hex] [--iaf=IAF] "
+            "                [--flexible] [--get-lba-js=FN] [--help] "
+            "[--hex] [--iaf=IAF]\n"
             "[--index=IA]\n"
             "                [--interleave=IL] [--non-overlap] "
             "[--out=O_SGL] [--quiet]\n"
@@ -194,6 +201,7 @@ usage()
             "    --extension=FNE|-e FNE    filename extension (i.e. used "
             "after '.')\n"
             "    --flexible|-f         relax rule about hex sgl\n"
+            "    --get-lba-js=FN|-g FN    get JSON from sg_get_lba_status\n"
             "    --help|-h             print out usage message then exit\n"
             "    --hex|-H              output sgl is in decimal when '-H' "
             "not given;\n"
@@ -278,17 +286,103 @@ action_enum(void)
            );
 }
 
+static void
+build_stats_1elem(const struct scat_gath_elem * sge_p /* array */,
+                  int num_sge_s, int degen_mask, bool & prev_lba_valid,
+                  uint64_t & prev_lba, uint64_t & prev_lba_plus,
+                  int k, struct sgl_stats & stats)
+{
+    const uint64_t num = sge_p->num;
+    const uint64_t lba = sge_p->lba;
+
+    if (0 == num) {
+        ++stats.num_degen;
+        if (k == (num_sge_s - 1)) {
+            stats.last_degen = true;   /* always append last degen */
+            if (stats.lowest_lba > stats.highest_lba)
+                stats.lowest_lba = stats.highest_lba;
+        } else if (0 == degen_mask)
+            return;
+
+        if (0x1 & degen_mask) {
+            if (lba < stats.lowest_lba)
+                stats.lowest_lba = lba;
+            if (lba > 0) {
+                if ((lba - 1) > stats.highest_lba)
+                    stats.highest_lba = lba - 1;
+            }
+        }
+        if (0x2 & degen_mask) {
+            if ((k > 0) || prev_lba_valid) {
+                if (! stats.not_mono_asc) {
+                    if (lba < prev_lba_plus)
+                        stats.not_mono_asc = true;
+                    else if (lba > prev_lba_plus)
+                        stats.fragmented = true;
+                    prev_lba_plus = lba;
+                }
+                if (! stats.not_mono_desc) {
+                    if (lba > prev_lba)
+                        stats.not_mono_desc = true;
+                    else if (lba < prev_lba)
+                        stats.fragmented = true;
+                    prev_lba = lba;
+                }
+            } else {
+                 prev_lba_plus = lba;
+                 prev_lba = lba;
+            }
+        }
+    } else {        /* normal (i.e. (num > 0), not degenerate) element */
+        stats.sum += num;
+        if ((k > 0) || prev_lba_valid) {
+            if (! stats.not_mono_asc) {
+                if (lba < prev_lba_plus)
+                    stats.not_mono_asc = true;
+                else if (lba > prev_lba_plus)
+                    stats.fragmented = true;
+                prev_lba_plus = lba + num;
+            }
+            if (! stats.not_mono_desc) {
+                if ((lba + num) > prev_lba)
+                    stats.not_mono_desc = true;
+                else if ((lba + num) < prev_lba)
+                    stats.fragmented = true;
+                prev_lba = lba;
+            }
+        } else {
+            prev_lba_plus = lba + num;
+            prev_lba = lba;
+        }
+
+        if (lba < stats.lowest_lba)
+            stats.lowest_lba = lba;
+        if ((lba + num) > 0) {
+            if ((lba + (num - 1)) > stats.highest_lba)
+                stats.highest_lba = lba + (num - 1);
+        }
+    }
+    ++stats.elems;
+}
+
+/* Parses command line options --a-sgl=SGL , --b-sgl=SGL or
+ * --action=append_b2a (parsing --b-sgl=). When success (returns 0) there
+ * are twin outputs: sgl (for C++ usage) and [sge_p, num_sge_s] (for C
+ * usage). sge_p assumed to be pointer to the heap which caller needs to
+ * free at some point. append_xlen is number of elements in --b-sg= when
+ * --action=append_b2a (otherwise its 0). For 'degen_mask' and 'flexible'
+ * see the command line options (--degen=DV and --flexible). */
 static int
-cl_sgl_parse(const char * key, const char * buf, int degen_mask,
-             sgl_vect & sgl, struct scat_gath_elem * & sge_p,
-             int & num_elems, struct sgl_stats & stats,
+cl_parse2sgl(const char * lst_nm, const char * cl_arg, int degen_mask,
+             sgl_vect & sgl, struct scat_gath_elem * & sge_p /* array */,
+             int & num_sge_s, struct sgl_stats & stats,
              int append_xlen, bool flexible, int vb)
 {
     bool def_hex = false;
     bool prev_lba_valid = false;
     int len, err, orig_sz, k, ret;
     int64_t ll;
-    uint64_t lba, num;
+    // uint64_t lba, num;
     uint64_t prev_lba_plus = 0; /* prev LBA plus prev nm */
     uint64_t prev_lba = 0;
     const char * cp;
@@ -304,41 +398,44 @@ cl_sgl_parse(const char * key, const char * buf, int degen_mask,
         prev_lba_valid = true;
     }
     if ((append_xlen > 0) && sge_p) {
+        /* append case: existing sge_p won't be big enough */
         size_t ext_sz = size_t(orig_sz + append_xlen);
 
         hold_ep = (struct scat_gath_elem *)calloc(ext_sz, sizeof(*hold_ep));
         if (NULL == hold_ep) {
-            pr2serr("%s: unable to allocate memory\n", key);
+            pr2serr("%s: unable to allocate memory\n", lst_nm);
             return sg_convert_errno(ENOMEM);
         }
-        memcpy(hold_ep, sge_p, sizeof(*hold_ep) * append_xlen);
+        // memcpy(hold_ep, sge_p, sizeof(*hold_ep) * append_xlen);
+        memcpy(hold_ep, sge_p, sizeof(*hold_ep) * orig_sz);
         free(sge_p);
         sge_p = NULL;
     }
 
-    len = (int)strlen(buf);
-    if ((('-' == buf[0]) && (1 == len)) || ((len > 1) && ('@' == buf[0])) ||
-        ((len > 2) && ('H' == toupper(buf[0])) && ('@' == buf[1]))) {
+    len = (int)strlen(cl_arg);
+    if ((('-' == cl_arg[0]) && (1 == len)) ||
+        ((len > 1) && ('@' == cl_arg[0])) ||
+        ((len > 2) && ('H' == toupper(cl_arg[0])) && ('@' == cl_arg[1]))) {
         /* if '-' or '@...' or 'H@...' */
-        if ('H' == toupper(buf[0])) {
-            cp = buf + 2;
+        if ('H' == toupper(cl_arg[0])) {
+            cp = cl_arg + 2;
             def_hex = true;
-        } else if ('-' == buf[0])
-            cp = buf;
+        } else if ('-' == cl_arg[0])
+            cp = cl_arg;
         else
-            cp = buf + 1;
-        sge_p = file2sgl(cp, def_hex, flexible, &num_elems, &err, true);
+            cp = cl_arg + 1;
+        sge_p = file2sgl(cp, def_hex, flexible, &num_sge_s, &err, true);
         if (NULL == sge_p) {
-            pr2serr("%s: file2sgl failed, err=%d\n", key, err);
+            pr2serr("%s: file2sgl failed, err=%d\n", lst_nm, err);
             ret = err ? err : SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
         method = "in file";
-    } else if (num_either_ch_in_str(buf, len, ',', ' ') > 0) {
+    } else if (num_either_ch_in_str(cl_arg, len, ',', ' ') > 0) {
         /* cl2sgl() defined in ddpt_com.c in C */
-        sge_p = cl2sgl(buf, &num_elems, vb > 0);
+        sge_p = cl2sgl(cl_arg, &num_sge_s, vb > 0);
         if (NULL == sge_p) {
-            pr2serr("%s: bad command line argument\n", key);
+            pr2serr("%s: bad command line argument\n", lst_nm);
             ret = SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
@@ -346,35 +443,41 @@ cl_sgl_parse(const char * key, const char * buf, int degen_mask,
     } else {    /* single number on command line (e.g. skip=1234) */
         sge_p = (struct scat_gath_elem *)calloc(1, sizeof(*sge_p));
         if (NULL == sge_p) {
-            pr2serr("%s: unable to allocate memory\n", key);
+            pr2serr("%s: unable to allocate memory\n", lst_nm);
             ret = sg_convert_errno(ENOMEM);
             goto fini;
         }
-        ll = sg_get_llnum(buf);
+        ll = sg_get_llnum(cl_arg);
         if (-1LL == ll) {
-            pr2serr("%s: unable to decode number\n", key);
-            if (strlen(buf) > 0)
+            pr2serr("%s: unable to decode number\n", lst_nm);
+            if (strlen(cl_arg) > 0)
                 pr2serr("If '%s' is a filename containing a sgl then prefix "
-                        "it with a '@'\n", buf);
+                        "it with a '@'\n", cl_arg);
             ret = SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
         sge_p->lba = (uint64_t)ll;
         sge_p->num = 0;
-        num_elems = 1;
+        num_sge_s = 1;
         method = "singleton on command line";
     }
 
-    sgl.reserve(orig_sz + num_elems);
+    sgl.reserve(orig_sz + num_sge_s);
     if (0 == stats.elems)
         stats.lowest_lba = UINT64_MAX;
 
-    for (ep = sge_p, k = 0; k < num_elems; ++k, ++ep) {
+    for (ep = sge_p, k = 0; k < num_sge_s; ++k, ++ep) {
+
+        build_stats_1elem(ep, num_sge_s, degen_mask,
+                          prev_lba_valid, prev_lba, prev_lba_plus,
+                          k, stats);
+
+#if 0
         num = ep->num;
         lba = ep->lba;
         if (0 == num) {
             ++stats.num_degen;
-            if (k == (num_elems - 1)) {
+            if (k == (num_sge_s - 1)) {
                 stats.last_degen = true;   /* always append last degen */
                 if (stats.lowest_lba > stats.highest_lba)
                     stats.lowest_lba = stats.highest_lba;
@@ -439,14 +542,15 @@ cl_sgl_parse(const char * key, const char * buf, int degen_mask,
                     stats.highest_lba = lba + (num - 1);
             }
         }
-        sgl.push_back(*ep);
         ++stats.elems;
+#endif
+        sgl.push_back(*ep);
     }           /* end of for loop over sgl elements (lba,num pairs) */
     if (hold_ep) {      /* vector handles append ok, sge_p needs work here */
         struct scat_gath_elem * sw_ep;
 
         ep = hold_ep + orig_sz;
-        memcpy(ep, sge_p, sizeof(*ep) * num_elems);
+        memcpy(ep, sge_p, sizeof(*ep) * num_sge_s);
         sw_ep = sge_p;  /* swap sge_p <--> hold_ep (use tmp sw_rp) */
         sge_p = hold_ep;
         hold_ep = sw_ep;
@@ -454,11 +558,11 @@ cl_sgl_parse(const char * key, const char * buf, int degen_mask,
             free(hold_ep);
             hold_ep = NULL; /* don't want double free at fini */
         }
-        num_elems += orig_sz;
+        num_sge_s += orig_sz;
     }
     if (vb > 1) {
         k = (int)sgl.size();
-        pr2serr("%s: %s, %d sgl element%s\n", key, method, k,
+        pr2serr("%s: %s, %d sgl element%s\n", lst_nm, method, k,
                 (1 == k) ? "" : "s");
     }
     ret = 0;
@@ -467,6 +571,24 @@ fini:
     if (hold_ep)
         free(hold_ep);
     return ret;
+}
+
+static bool
+file2string(const char * filename, std::string & contents)
+{
+    std::ifstream file(filename, std::ios::binary);
+
+    if (!file)
+    {
+        std::cerr << "Failed to open file\n";
+        return false;
+    }
+
+    contents.assign((std::istreambuf_iterator<char>(file)),
+                    std::istreambuf_iterator<char>());
+
+    std::cout << "Read " << contents.size() << " bytes\n";
+    return true;
 }
 
 // Parsing contents of FN from command line option --index=@FN
@@ -716,7 +838,7 @@ convert2chs(const sgl_vect & in_sgl, sgl_vect & out_sgl, int max_bpt,
     int k;
     uint64_t lba, num_blks, total_sectors, n;
     struct work_chs_t max_chs, a_chs;
-    struct scat_gath_elem a_sge;
+    struct scat_gath_elem a_sge { };
 
     max_chs.cyl = (uint32_t)op->chs.cyls + 1;
     max_chs.head = (uint32_t)op->chs.heads + 1;
@@ -859,7 +981,7 @@ do_split(const sgl_vect & in_sgl, const struct scat_gath_elem * in_sgep,
                 nblks = d;
             }
         }
-    }
+    }   // end of for loop over "O_SGL<1..n>.FNE"
     return res;
 }
 
@@ -1020,6 +1142,179 @@ do_tsplit(const sgl_vect & a_sgl, const struct scat_gath_elem * a_sgep,
     return res;
 }
 
+static void
+write_time_cli(FILE * fp, int k, const char * out_ind, struct sgl_opts_t * op)
+{
+// yyyyyyyy
+    char s[64];
+
+    time_t t = time(NULL);
+    struct tm *tm = localtime(&t);
+
+    strftime(s, sizeof(s), "%c", tm);
+    fprintf(fp, "# Scatter gather list generated by ddpt_sgl: "
+            "k=%d %s    %s\n", k + 1, out_ind ? out_ind : "", s);
+            /* index shown origin 1 */
+    if (op->document > 1) {
+        fprintf(fp, "# with this command line:\n");
+        fprintf(fp, "#   %s\n", op->cmd_line.c_str());
+    }
+    fprintf(fp, "#\n");
+}
+
+static int
+parse_sg_get_lba_status_json(const std::string & s, sgl_vect & sgl,
+                             struct sgl_opts_t * op)
+{
+    const int vb = op->verbose;
+    std::error_code ec { };
+    size_t offset { };
+    size_t count { };
+
+    try {
+        auto j1 = yajson::Value::parse(s, &offset);
+        bool success { true };
+
+        if (vb > 1)
+            pr2serr("%s: Offset_after_parse=%zu\n", __func__, offset);
+        if (vb > 5)
+            pr2serr("%s: dump of parsed JSON:\n%s\n", __func__,
+                    j1.format(4).c_str());
+        success = success && j1.is(yajson::Value::Object);
+        if (j1.has("json_format_version")) {
+            std::cout << "has json_format_version" << std::endl;
+            auto j2 = j1["json_format_version"];
+            if (j2.is(yajson::Value::Array)) {
+                count = j2.count();
+                for (size_t m = 0; m < count; ++m) {
+                    std::cout << "json_format_version[" << m << "] = "
+                              << j2[m].integer() << endl;
+                              // << j2[m].string() << endl;
+                }
+            }
+        }
+        if (j1.has("get_lba_status_parameter_data")) {
+            auto j3 = j1["get_lba_status_parameter_data"];
+
+            if (j3.has("lba_status_descriptor")) {
+                auto j4 = j3["lba_status_descriptor"];
+
+                if (j4.is(yajson::Value::Array)) {
+                    count = j4.count();
+                    for (size_t m = 0; m < count; ++m) {
+                        auto j5 = j4[m];
+                        uint64_t lba { };
+                        uint64_t num { };
+                        uint8_t prov_status { };
+                        bool mapped { true };
+
+                        if (j5.has("lba")) {
+                            auto j6 = j5["lba"];
+                            if (j6.is(yajson::Value::Integer)) {
+                                lba = (uint64_t)j6.integer();
+                            } else if (j6.is(yajson::Value::Object)) {
+                                auto j7 = j6["lba"];
+
+                                if (j7.has("i")) {
+                                    lba = (uint64_t)j7["i"].integer();
+                                }
+                            }
+                        }
+                        if (j5.has("blocks")) {
+                            auto j6 = j5["lba"];
+                            if (j6.is(yajson::Value::Integer)) {
+                                num = (uint64_t)j6.integer();
+                            } else if (j6.is(yajson::Value::Object)) {
+                                auto j7 = j6["blocks"];
+
+                                if (j7.has("i")) {
+                                    num = (uint64_t)j7["i"].integer();
+                                }
+                            }
+                        }
+                        if (j5.has("provisioning_status")) {
+                            auto j6 = j5["provisioning_status"];
+                            if (j6.has("i")) {
+                                prov_status = (uint64_t)j6["i"].integer();
+                            }
+                        } else if (j5.has("provisoning_status")) {
+                            // allow for misspelling in existing code
+                            auto j6 = j5["provisoning_status"];
+                            if (j6.has("i")) {
+                                prov_status = (uint64_t)j6["i"].integer();
+                            }
+                        }
+                        switch (prov_status) {
+                        case 0:   // mapped or unknown provisioning state
+                            mapped = true;
+                            break;
+                        case 1:   // deallocated provisioning state
+                            mapped = false;
+                            break;
+                        case 2:   // anchored: a type of deallocated
+                            mapped = false;
+                            break;
+                        case 3:   // mapped provisioning state
+                            mapped = true;
+                            break;
+                        case 4:   // unknown provisioning state
+                            mapped = true;      // hope?
+                            break;
+                        default:
+                            mapped = true;      // may need to revisit
+                            break;
+                        }
+
+                        scat_gath_elem elem = {};
+                        elem.lba = lba;
+                        elem.num = num;
+                        elem.lbae_typ = mapped ? 0 : 1;
+                        sgl.emplace_back(elem);
+
+#if 0
+pr2serr("    LBA: 0x%" PRIx64 ",  NUM: 0x%" PRIx64 ", prov_status=%x\n",
+        lba, num, prov_status);
+#endif
+                    }   // << end of for loop over lba_status_descriptor
+                }
+            }
+        }
+
+        // std::cout << "parsing success=" << success << std::endl;
+    }
+    catch (const std::invalid_argument & ia) {
+        size_t line = 1;
+
+        for (size_t m = 0; m < offset && m < s.size(); ++m) {
+            if ('\n' == s[m])
+                ++line;
+        }
+        pr2serr("%s, line=%zu, byte offset=%zu\n", ia.what(),
+                line, offset);
+        // pr2serr("CODE IS: %d\n", (int)ia.code());
+        ec.assign(1, std::generic_category());
+    }
+    catch (const std::domain_error & de) {
+        const char * cp = de.what();
+        size_t line = 1;
+
+        for (size_t m = 0; m < offset && m < s.size(); ++m) {
+            if ('\n' == s[m])
+                ++line;
+        }
+        pr2serr("%s, line=%zu, byte offset=%zu\n", cp ? cp : "",
+                line, offset);
+        ec.assign(1, std::generic_category());
+    }
+    catch ( ... ) {
+        pr2serr("unknown exception\n");
+        ec.assign(1, std::generic_category());
+    }
+    if (ec)
+        return SG_LIB_CAT_INVALID_PARAM;
+    return 0;
+}
+
 static int
 parse_action(const char * o_arg, struct sgl_opts_t * op)
 {
@@ -1137,7 +1432,7 @@ parse_command_line(int argc, char * argv[], const char * & a_sgl_arg,
     while (1) {
         int option_index = 0;
 
-        c = getopt_long(argc, argv, "a:A:B:C:dD:e:E:fhHi:I:No:qr:sS:vVx:",
+        c = getopt_long(argc, argv, "a:A:B:C:dD:e:E:fg:hHi:I:No:qr:sS:vVx:",
                         long_options, &option_index);
         if (c == -1)
             break;
@@ -1229,6 +1524,9 @@ missing_comma:
             break;
         case 'f':
             op->flexible = true;
+            break;
+        case 'g':
+            op->get_lba_js_fn = optarg;
             break;
         case 'h':
         case '?':
@@ -1367,8 +1665,8 @@ main(int argc, char * argv[])
     bool write2o_sgl = false;
     bool write2o_t_sgl = false;
     int a, k, j, n, res, err, vb;
-    int a_num_elems = 0;        /* elements in a_sge_p */
-    int b_num_elems = 0;        /* elements in b_sge_p */
+    int a_num_sge_s = 0;        /* elements in a_sge_p */
+    int b_num_sge_s = 0;        /* elements in b_sge_p */
     int ret = 0;
     struct sgl_opts_t * op;
     const char * a_sgl_arg = NULL;
@@ -1376,19 +1674,18 @@ main(int argc, char * argv[])
     const char * cp;
     FILE * fp;
     sgl_vect::iterator sgvi;
-    struct scat_gath_elem * a_sge_p = NULL;  /* has a_num_elems elements */
-    struct scat_gath_elem * b_sge_p = NULL;
+    struct scat_gath_elem * a_sge_p = NULL;  /* has a_num_sge_s elements */
+    struct scat_gath_elem * b_sge_p = NULL;  /* for interworking with C */
     struct scat_gath_elem * sgep;
     struct cl_sgl_stats * ssp;
     struct sgl_stats * a_statsp;
     struct sgl_stats * b_statsp;
     char b[256];
-    char s[64];
     static const int blen = sizeof(b);
     struct sgl_opts_t opts;
     struct sgl_info_t sgli;
-    sgl_vect a_sgl;     /* depending on degen_mask may have < a_num_elems */
-    sgl_vect b_sgl;     /* depending on degen_mask may have < b_num_elems */
+    sgl_vect a_sgl;     /* depending on degen_mask may have < a_num_sge_s */
+    sgl_vect b_sgl;     /* depending on degen_mask may have < b_num_sge_s */
     sgl_vect res_sgl;
     sgl_vect res_t_sgl;
     const sgl_vect empty_sgl;
@@ -1417,9 +1714,22 @@ main(int argc, char * argv[])
         action_enum();
         return 0;
     }
+    if (op->get_lba_js_fn) {
+        std::string s;
+
+        if (file2string(op->get_lba_js_fn, s)) {
+            ret = parse_sg_get_lba_status_json(s, a_sgl, op);
+            if (ret)
+                goto fini;
+        } else {
+            pr2serr("Unable to open --get-lba-js=%s\n", op->get_lba_js_fn);
+            ret = SG_LIB_FILE_ERROR;
+            goto fini;
+        }
+    }
     if (a_sgl_arg) {
-        res = cl_sgl_parse("a-sgl", a_sgl_arg, op->degen_mask, a_sgl,
-                           a_sge_p, a_num_elems, *a_statsp, 0, op->flexible,
+        res = cl_parse2sgl("a-sgl", a_sgl_arg, op->degen_mask, a_sgl,
+                           a_sge_p, a_num_sge_s, *a_statsp, 0, op->flexible,
                            vb);
         if (res) {
             ret = res;
@@ -1427,15 +1737,15 @@ main(int argc, char * argv[])
         }
         if (op->pr_stats) {
             memset(&sgli, 0, sizeof(sgli));
-            sgli.elems = a_num_elems;
+            sgli.elems = a_num_sge_s;
             sgli.sglp = a_sge_p;
-            pr_statistics(*b_statsp, stdout);
+            pr_statistics(*a_statsp, stdout);
             sgl_print(&sgli, true, "a_sgl", true, true);
         }
     }
     if (b_sgl_arg) {
-        res = cl_sgl_parse("b-sgl", b_sgl_arg, op->degen_mask, b_sgl,
-                           b_sge_p, b_num_elems, *b_statsp, 0, op->flexible,
+        res = cl_parse2sgl("b-sgl", b_sgl_arg, op->degen_mask, b_sgl,
+                           b_sge_p, b_num_sge_s, *b_statsp, 0, op->flexible,
                            vb);
         if (res) {
             ret = res;
@@ -1443,7 +1753,7 @@ main(int argc, char * argv[])
         }
         if (op->pr_stats) {
             memset(&sgli, 0, sizeof(sgli));
-            sgli.elems = b_num_elems;
+            sgli.elems = b_num_sge_s;
             sgli.sglp = b_sge_p;
             pr_statistics(*b_statsp, stdout);
             sgl_print(&sgli, true, "b_sgl", true, true);
@@ -1489,16 +1799,16 @@ main(int argc, char * argv[])
             ret = SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
-        res = cl_sgl_parse("append_b2a", op->b_sgl_arg, op->degen_mask,
-                           a_sgl, a_sge_p, a_num_elems, *a_statsp,
-                           b_num_elems, op->flexible, vb);
+        res = cl_parse2sgl("append_b2a", op->b_sgl_arg, op->degen_mask,
+                           a_sgl, a_sge_p, a_num_sge_s, *a_statsp,
+                           b_num_sge_s, op->flexible, vb);
         if (res) {
             ret = res;
             goto fini;
         }
         if (op->pr_stats) {
             memset(&sgli, 0, sizeof(sgli));
-            sgli.elems = a_num_elems;
+            sgli.elems = a_num_sge_s;
             sgli.sglp = a_sge_p;
             pr_statistics(*a_statsp, stdout);
             sgl_print(&sgli, true, "append_b2a", true, true);
@@ -1517,7 +1827,7 @@ main(int argc, char * argv[])
         n = op->div_scale_n;
         write2o_sgl = false;
         lba_side = false;
-        for (k = 0, sgep = a_sge_p; k < a_num_elems; ++k, ++sgep) {
+        for (k = 0, sgep = a_sge_p; k < a_num_sge_s; ++k, ++sgep) {
             if (! op->div_num_only) {
                 if (sgep->lba % n) {
                     ret_bool = false;
@@ -1558,7 +1868,7 @@ main(int argc, char * argv[])
             ret = SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
-        ret_bool = sgl_eq_f(a_sge_p, a_num_elems, 0, b_sge_p, b_num_elems, 0,
+        ret_bool = sgl_eq_f(a_sge_p, a_num_sge_s, 0, b_sge_p, b_num_sge_s, 0,
                             false);
         if (! op->quiet)
             pr2serr("--a-sgl=SGL and --b-sgl=SGL are %sequal\n",
@@ -1572,7 +1882,7 @@ main(int argc, char * argv[])
             ret = SG_LIB_SYNTAX_ERROR;
             goto fini;
         }
-        ret_bool = sgl_eq_f(a_sge_p, a_num_elems, 0, b_sge_p, b_num_elems, 0,
+        ret_bool = sgl_eq_f(a_sge_p, a_num_sge_s, 0, b_sge_p, b_num_sge_s, 0,
                             true);
         if (! op->quiet)
             pr2serr("--a-sgl=SGL and --b-sgl=SGL are %spart equal\n",
@@ -1610,7 +1920,7 @@ main(int argc, char * argv[])
         if (! op->quiet)
             pr2serr("--a-sgl=SGL and --b-sgl=SGL are %sthe same%s\n",
                     (ret_bool ? "" : "_not_ "),
-                    (vb ? " (equal after sorting both)" : ""));
+                    (vb ? " (both sorted before comparison)" : ""));
         write2o_sgl = false;
         break;
     case ACT_SCALE_N:
@@ -1687,19 +1997,8 @@ main(int argc, char * argv[])
                     goto fini;
                 }
             }
-            if (op->document) {
-                time_t t = time(NULL);
-                struct tm *tm = localtime(&t);
-
-                strftime(s, sizeof(s), "%c", tm);
-                fprintf(fp, "# Scatter gather list generated by ddpt_sgl: "
-                        "k=%d    %s\n", k + 1, s);
-                if (op->document > 1) {
-                    fprintf(fp, "# with this command line:\n");
-                    fprintf(fp, "#   %s\n", op->cmd_line.c_str());
-                }
-                fprintf(fp, "#\n");
-            }
+            if (op->document)
+                write_time_cli(fp, k, nullptr, op);
             if (op->do_hex > 1)
                  fprintf(fp, "HEX\n\n");
             op->split_out_fns.push_back(split_fn_fp(b, fp));
@@ -1831,20 +2130,8 @@ main(int argc, char * argv[])
                     goto fini;
                 }
             }
-            if (op->document) {
-                time_t t = time(NULL);
-                struct tm *tm = localtime(&t);
-
-                strftime(s, sizeof(s), "%c", tm);
-                fprintf(fp, "# Scatter gather list generated by ddpt_sgl: "
-                        "k=%d %s    %s\n", k + 1, out_ind, s);
-                        /* index shown origin 1 */
-                if (op->document > 1) {
-                    fprintf(fp, "# with this command line:\n");
-                    fprintf(fp, "#   %s\n", op->cmd_line.c_str());
-                }
-                fprintf(fp, "#\n");
-            }
+            if (op->document)
+                write_time_cli(fp, k, out_ind, op);
             if (op->do_hex > 1)
                  fprintf(fp, "HEX\n\n");
             if (j % 2)
@@ -1883,6 +2170,13 @@ main(int argc, char * argv[])
         break;
     }
 
+    if (op->pr_stats && write2o_sgl && use_res_sgl) {
+        memset(&sgli, 0, sizeof(sgli));
+        sgli.elems = res_sgl.size();
+        sgli.sglp = res_sgl.data();
+        // pr_statistics(*b_statsp, stdout);
+        sgl_print(&sgli, true, "res_sgl", true, true);
+    }
     if (write2o_sgl && op->out_fn && op->out_fn[0]) {
         ret = do_write2o_sgl(op->out_fn, "", true,
                              (use_res_sgl ? res_sgl : a_sgl), op);

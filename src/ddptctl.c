@@ -45,7 +45,7 @@
 #include "ddpt.h"
 
 
-const char * ddptctl_version_str = "0.98 20261028 [svn: r435]";
+const char * ddptctl_version_str = "0.98 20261112 [svn: r436]";
 
 #ifdef SG_LIB_LINUX
 #include <sys/ioctl.h>

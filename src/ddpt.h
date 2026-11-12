@@ -246,6 +246,12 @@ extern "C" {
 
 #define DDPT_BIGGEST_CONTINUAL (1024LL * 1024 * 1024 * 64)
 
+#define EXTENT_TYPE_UNKN 0   /* unknown, probably mapped */
+#define EXTENT_TYPE_MAPPED 1
+#define EXTENT_TYPE_UNMAPPED 2
+#define EXTENT_TYPE_ANCHORED 3
+#define EXTENT_TYPE_INDEX 0xff  /* lba field is index to other sgl_vect */
+
 /* ODX: length field inside ROD Token constant, implies 512 byte ROD Token */
 #define ODX_ROD_TOK_LEN_FLD 504       /* 0x1f8 */
 
@@ -314,36 +320,16 @@ struct chs_t {
     uint8_t sects;     /* 1 based; all 8 bits used except 0 */
 };
 
-/* Used by ddpt_sgl */
-struct sgl_stats {
-    bool last_degen;
-    bool not_mono_asc;  /* negated so zeroed default is mono_asc */
-    bool not_mono_desc; /* LBAn+1 < (LBAn + NUMn - 1) while (NUMn > 0) */
-    bool fragmented;    /* false if monotonic and all LBAs between highest
-                         * and lowest are transferred once (i.e no holes) */
-    int num_degen;
-    int elems;  /* because of degen_mask may have < sge_p array elements */
-    int64_t sum;        /* sum of number_of_blocks (NUM) fields in sgl */
-    uint64_t lowest_lba;
-    uint64_t highest_lba;
-};
 
-/* Used by ddpt_sgl */
-struct cl_sgl_stats {
-    struct sgl_stats a_stats;
-    struct sgl_stats b_stats;
-};
-
-
-/* Iterator on a scatter gather list (which are arrays). IFILE and OFILE have
- * iterators, not OFILE2. The iterator is a "post increment" type starting
- * [0,0]. If the sgl is accessed in a linear fashion, after the last IO the
- * iterator will be at [<elems>, 0]. */
+/* Iterator on a scatter gather list (implemented as an array). IFILE and
+ * OFILE have iterators, not OFILE2. The iterator is a "post increment" style
+ * starting at [0,0]. If the sgl is accessed in a linear fashion, after the
+ * last IO the iterator will be at [<elems>, 0]. */
 struct sgl_iter_t {
     bool extend_last;   /* hack for extending (sglp + elems - 1)->num */
     int elems;          /* elements in sglp array */
     int it_e_ind;       /* iterator element index into sglp array */
-    int it_bk_off;      /* iterator: 0 <= it_blk_off < (sglp + i_e_ind)->num */
+    int64_t it_bk_off;  /* iterator: 0 <= it_blk_off < (sglp + i_e_ind)->num */
     /* underlying (what iterator points to) and filepos, if needed */
     struct scat_gath_elem * sglp;  /* start of scatter gather list array */
     int64_t filepos;    /* file 'pos' is a byte offset in reg/block file,
@@ -362,7 +348,7 @@ struct sgl_info_t {
     bool sum_hard;      /* 'num' in last element of 'sgl' is > 0 */
     int elems;          /* number of elements; when 0 'sgl' must be NULL */
     int64_t high_lba_p1;  /* highest LBA plus 1, next write from and above */
-    int64_t lowest_lba; /* initialized to 0 */
+    int64_t lowest_lba; /* initialized to INT64_MAX */
     int64_t sum;        /* of all 'num' elements in 'sgl' */
     struct scat_gath_elem * sglp;  /* an array on heap [0..elems), owner */
 };
@@ -813,10 +799,10 @@ bool sgl_iter_sub(struct sgl_iter_t * iter_p, uint64_t blk_count);
 
 /* Calculates difference between iterators, logically: res <-- lhs - rhs
  * Checks that lhsp and rhsp have same underlying sgl, if not returns
- * INT_MIN. Assumes iterators close enough for result to lie in range
- * from (-INT_MAX) to INT_MAX (inclusive). */
-int sgl_iter_diff(const struct sgl_iter_t * lhsp,
-                  const struct sgl_iter_t * rhsp);
+ * -DDPT_LBAE_NUM_MAX. Assumes iterators close enough for result to lie in
+ * the range from -DDPT_LBAE_NUM_MAX to DDPT_LBAE_NUM_MAX (inclusive). */
+int64_t sgl_iter_diff(const struct sgl_iter_t * lhsp,
+                      const struct sgl_iter_t * rhsp);
 
 /* For each segment from and including iter_p, for length blk_count call
  * *a_fp with fp and my_op as arguments. Move iter_p forward by blk_count

@@ -42,9 +42,9 @@ CFLAGS = -g -O2 -W -Wall
 
 LDFLAGS =
 
-LIBFILESNEW = ../src/ddpt_com.o ../lib/sg_lib.o ../lib/sg_pt_dummy.o \
-	../lib/sg_pr2serr.o  ../lib/sg_lib_data.o ../lib/sg_lib_names.o \
-	../lib/sg_cmds_basic.o
+LIBFILESNEW = ../src/ddpt_com.o ../src/ddpt_cxx_com.o ../lib/sg_lib.o \
+        ../lib/sg_pt_dummy.o ../lib/sg_pr2serr.o  ../lib/sg_lib_data.o \
+        ../lib/sg_lib_names.o ../lib/sg_cmds_basic.o
 
 all: $(EXECS)
 

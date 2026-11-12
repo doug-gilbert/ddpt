@@ -1,4 +1,4 @@
-.TH DDPT_SGL "8" "2026-10-28" "ddpt\-0.98" DDPT
+.TH DDPT_SGL "8" "2026-11-12" "ddpt\-0.98" DDPT
 .SH NAME
 ddpt_sgl \- helper for ddpt utility's scatter gather lists
 .SH SYNOPSIS
@@ -88,7 +88,7 @@ the last) are ignored (and dropped from the internal representation which may
 later be written to an output file). If \fIDV\fR is odd then a degenerate
 element's LBA is taken into account when calculating the highest and lowest
 LBA in a sgl (and may be included in an output file). If \fIDV\fR is even
-(apart from a \fIDV\fR of 0) then a degenerate element's LBA it taken into
+(apart from a \fIDV\fR of 0) then a degenerate element's LBA is taken into
 account when determining if a sgl is monotonic increasing, decreasing or
 neither (and may be included in an output file).
 .TP
@@ -169,9 +169,9 @@ too large (in absolute terms) are ignored and create noise if the
 \fB\-i\fR, \fB\-\-interleave\fR=\fIIL\fR
 \fIIL\fR is an integer, starting from 0. When \fIIL\fR is 0 (the default)
 there is no interleave. The interleave only effects the split_n and tsplit_n
-actions and when greater than zero is the maximum number of logical blocks
-written in each segment in the output file, prior to moving to the next
-output file.
+actions and when greater than zero, it is the maximum number of logical
+blocks written in each segment in the output file, prior to moving to the
+next output file.
 .br
 For the case where \fIIL\fR is 1 and \fI\-\-action=split_1\fR is given
 then the output file will have every LBA (given by the a\-sgl) as a
@@ -418,13 +418,13 @@ expanded to '0,0' (i.e. degenerate list starting at LBA 0); this will use
 the overall block count from the 'A' side.
 .SH FILE FORMATS
 Both sgl_s and index arrays can be read from, or written to, files. The
-options that provide sgl_s or index arrays (e.g. \fI\-\-a\-sgl=SGL\fR,
-\fI\-\-b\-sgl=SGL\fR and \fI\-\-index=IA\fR) by default allow them to be
-given directly on the command line. These will typically be comma separated
-lists (although space and tab could be used as separators if they were
-appropriately escaped). In order to read these sgl_s and index arrays from
-files, rather than directly on the command line, a leading "@" or "H@" is
-needed to indicate that a file name follows.
+options that provide sgl_s (e.g. \fI\-\-a\-sgl=SGL\fR and
+\fI\-\-b\-sgl=SGL\fR) or index arrays (e.g. \fI\-\-index=IA\fR) by default
+allow them to be given directly on the command line. These will typically
+be comma separated lists (although space and tab could be used as separators
+if they were appropriately escaped). In order to read these sgl_s and index
+arrays from files, rather than directly on the command line, a leading "@"
+or "H@" is needed to indicate that a file name follows.
 .PP
 By default, numbers given in this utility and other utilities in this
 package are assumed to be in decimal. Hexadecimal (hex) numbers can be given

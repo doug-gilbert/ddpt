@@ -254,8 +254,8 @@ function ( l_set_compile_options util_name )
     if ( ENABLE_DEBUG )
         target_compile_definitions(${util_name} PRIVATE DEBUG)
         if ( COMP_GCC )
-MESSAGE( STATUS ">>>>>> COMP_GCC is SET" )
             target_compile_options(${util_name} PRIVATE
+                -g
                 -Wextra -Wmisleading-indentation -Wduplicated-cond -Wlogical-op
                 -Wnull-dereference -Wshadow -Wunused -Wsizeof-array-argument
                 -Wduplicated-branches -Wparentheses)

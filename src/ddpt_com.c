@@ -1896,17 +1896,19 @@ sgl_iter_sub(struct sgl_iter_t * iter_p, uint64_t blk_count)
  * Returns 0 if ok, or 1 if error. Assumed to be LBA (64 bit) and
  * number_of_block (56 bit) pairs. ** Space on command line needs to
  * be escaped, otherwise it is an operand/option separator. */
+/* >>> N.B. This function returns NULL or a pointer to the heap. In the
+ * >>> latter case the caller needs to arrange for it to be freed. */
 struct scat_gath_elem *
 cl2sgl(const char * inp, int * arr_elemsp, bool b_vb)
 {
-    bool split, full_pair;
+    bool split, full_pair, unmapped;
     int in_len, k, j, n;
-    const int max_nbs = INT32_MAX - 1;  /* 2**31 - 2; leaving headroom */
+    const int64_t max_nbs_align = DDPT_LBAE_NUM_MAX - 0xd; /* 2**56 - 0x10 */
     int64_t large_num = 0;
     int64_t ll;
     uint64_t prev_lba;
-    char * cp;
-    char * c2p;
+    const char * cp;
+    const char * c2p;
     const char * lcp;
     struct scat_gath_elem * res_p = NULL;
     struct scat_gath_elem * sge_p;
@@ -1925,76 +1927,47 @@ cl2sgl(const char * inp, int * arr_elemsp, bool b_vb)
     if ('-' == inp[0]) {        /* read from stdin */
         pr2serr("%s: logic error: no stdin here\n", __func__);
         goto err_out;
-    } else {        /* list of numbers (default decimal) on command line */
-        k = strspn(inp, "0123456789aAbBcCdDeEfFhHxXiIkKmMgGtTpP, ");
-        if (in_len != k) {
-            if (b_vb)
-                pr2serr("%s: error at pos %d\n", __func__, k + 1);
-            goto err_out;
-        }
-        j = 0;
-        full_pair = true;
-        for (k = 0, sge_p = res_p, split = false; k < n; ++k, ++sge_p) {
-            if (split) {
-                /* splitting given elem with large number_of_blocks into
-                 * multiple elems within array being built */
-                ++j;
-                sge_p->lba = prev_lba + (uint64_t)max_nbs;
-                if (large_num > max_nbs) {
-                    sge_p->num = (uint32_t)max_nbs;
-                    prev_lba = sge_p->lba;
-                    large_num -= max_nbs;
-                } else {
-                    sge_p->num = (uint32_t)large_num;
-                    split = false;
-                    if (b_vb)
-                        pr2serr("%s: split large sg elem into %d element%s\n",
-                                __func__, j, (j == 1 ? "" : "s"));
-                    goto check_for_next;
-                }
-                continue;
-            }
-            full_pair = false;
-            ll = sg_get_llnum(lcp);
-            if (-1 != ll) {
-                sge_p->lba = (uint64_t)ll;
-                cp = (char *)strchr(lcp, ',');
-                c2p = (char *)strchr(lcp, ' ');
-                if (NULL == cp) {
-                    cp = c2p;
-                    if (NULL == cp)
-                        break;
-                }
-                if (c2p && (c2p < cp))
-                    cp = c2p;
-                lcp = cp + 1;
+    }
+
+    /* list of numbers (default decimal) on command line */
+    k = strspn(inp, "0123456789aAbBcCdDeEfFhHxXiIkKmMgGtTpPuU, ");
+    if (in_len != k) {
+        if (b_vb)
+            pr2serr("%s: error at pos %d\n", __func__, k + 1);
+        goto err_out;
+    }
+    j = 0;
+    full_pair = true;
+    unmapped = false;
+    for (k = 0, sge_p = res_p, split = false; k < n; ++k, ++sge_p) {
+        if (split) {
+            /* splitting given elem with large number_of_blocks into
+             * multiple elems within array being built */
+            ++j;
+            sge_p->lba = prev_lba + (uint64_t)max_nbs_align;
+            if (large_num > max_nbs_align) {
+                sge_p->num = (uint64_t)max_nbs_align;
+                if (unmapped)
+                    sge_p->lbae_typ = EXTENT_TYPE_UNMAPPED;
+                prev_lba = sge_p->lba;
+                large_num -= max_nbs_align;
             } else {
+                sge_p->num = (uint64_t)large_num;
+                split = false;
                 if (b_vb)
-                    pr2serr("%s: error at pos %d\n", __func__,
-                            (int)(lcp - inp + 1));
-                goto err_out;
+                    pr2serr("%s: split large sg elem into %d element%s\n",
+                            __func__, j, (j == 1 ? "" : "s"));
+                goto check_for_next;
             }
-            ll = sg_get_llnum(lcp);
-            if (ll >= 0) {
-                full_pair = true;
-                if (ll > max_nbs) {
-                    sge_p->num = (uint32_t)max_nbs;
-                    prev_lba = sge_p->lba;
-                    large_num = ll - max_nbs;
-                    split = true;
-                    j = 1;
-                    continue;
-                }
-                sge_p->num = (uint32_t)ll;
-            } else {    /* bad or negative number as number_of_blocks */
-                if (b_vb)
-                    pr2serr("%s: bad number at pos %d\n", __func__,
-                            (int)(lcp - inp + 1));
-                goto err_out;
-            }
-check_for_next:
-            cp = (char *)strchr(lcp, ',');
-            c2p = (char *)strchr(lcp, ' ');
+            continue;
+        }
+        full_pair = false;
+        /* expecting the starting LBA of an extent */
+        ll = sg_get_llnum(lcp);
+        if (-1 != ll) {
+            sge_p->lba = (uint64_t)ll;
+            cp = strchr(lcp, ',');
+            c2p = strchr(lcp, ' ');
             if (NULL == cp) {
                 cp = c2p;
                 if (NULL == cp)
@@ -2003,20 +1976,78 @@ check_for_next:
             if (c2p && (c2p < cp))
                 cp = c2p;
             lcp = cp + 1;
-        }       /* end of for loop over items in operand */
-        /* other than first pair, expect even number of items */
-        if ((k > 0) && (! full_pair)) {
+        } else {
             if (b_vb)
-                pr2serr("%s:  expected even number of items: "
-                        "LBA0,NUM0,LBA1,NUM1...\n", __func__);
+                pr2serr("%s: error at pos %d\n", __func__,
+                        (int)(lcp - inp + 1));
             goto err_out;
         }
-        *arr_elemsp = k + 1;
-        if (k == n) {
+        /* expecting an num(ber) of blocks in preceding LBA's extent */
+        ll = sg_get_llnum(lcp);
+        if (ll >= 0) {
+            full_pair = true;
+            /* check for trailing 'U' indicating unmapped LBA extent */
+            cp = strchr(lcp, ',');
+            c2p = strchr(lcp, ' ');
+            if (NULL == cp)
+                cp = c2p;
+            else if (c2p && (c2p < cp))
+                cp = c2p;
+            if (cp && (cp > lcp))
+                unmapped = ('U' == toupper(*(cp - 1)));
+            else {
+                int m = (int)strlen(lcp);
+
+                if (m > 0)
+                    unmapped = ('U' == toupper(lcp[m - 1]));
+                else
+                    unmapped = false;
+            }
+
+            if (ll > max_nbs_align) {
+                sge_p->num = (uint64_t)max_nbs_align;
+                if (unmapped)
+                    sge_p->lbae_typ = EXTENT_TYPE_UNMAPPED;
+                prev_lba = sge_p->lba;
+                large_num = ll - max_nbs_align;
+                split = true;
+                j = 1;
+                continue;
+            }
+            sge_p->num = (uint64_t)ll;
+            if (unmapped)
+                sge_p->lbae_typ = EXTENT_TYPE_UNMAPPED;
+        } else {    /* bad or negative number as number_of_blocks */
             if (b_vb)
-                pr2serr("%s: array length exceeded\n", __func__);
+                pr2serr("%s: bad number at pos %d\n", __func__,
+                        (int)(lcp - inp + 1));
             goto err_out;
         }
+check_for_next:
+        cp = strchr(lcp, ',');
+        c2p = strchr(lcp, ' ');
+        if (NULL == cp) {
+            cp = c2p;
+            if (NULL == cp)
+                break;
+        }
+        if (c2p && (c2p < cp))
+            cp = c2p;
+        lcp = cp + 1;
+    }       /* <<<< end of for loop over items in operand */
+
+    /* other than first pair, expect even number of items */
+    if ((k > 0) && (! full_pair)) {
+        if (b_vb)
+            pr2serr("%s:  expected even number of items: "
+                    "LBA0,NUM0,LBA1,NUM1...\n", __func__);
+        goto err_out;
+    }
+    *arr_elemsp = k + 1;
+    if (k == n) {
+        if (b_vb)
+            pr2serr("%s: array length exceeded\n", __func__);
+        goto err_out;
     }
     return res_p;
 err_out:
@@ -2025,6 +2056,343 @@ err_out:
     return NULL;
 }
 
+#if 0
+/* Read numbers (up to 64 bits in size) from command line (comma (or
+ * (single) space **) separated list). Assumed decimal unless prefixed
+ * by '0x', '0X' or contains trailing 'h' or 'H' (which indicate hex).
+ * Returns 0 if ok, or 1 if error. Assumed to be LBA (64 bit) and
+ * number_of_block (56 bit) pairs. ** Space on command line needs to
+ * be escaped, otherwise it is an operand/option separator. */
+struct scat_gath_elem *
+cl2sgl(const char * inp, int * arr_elemsp, bool b_vb)
+{
+    bool split, full_pair;
+    int in_len, k, j, n;
+    const int max_nbs = INT32_MAX - 1;  /* 2**31 - 2; leaving headroom */
+    int64_t large_num = 0;
+    int64_t ll;
+    uint64_t prev_lba;
+    const char * cp;
+    const char * c2p;
+    const char * lcp;
+    struct scat_gath_elem * res_p = NULL;
+    struct scat_gath_elem * sge_p;
+
+    if ((NULL == inp) || (NULL == arr_elemsp)) {
+        if (b_vb)
+            pr2serr("%s: bad arguments\n", __func__);
+        return NULL;
+    }
+    n = MAX_FIXED_SGL_ELEMS;
+    res_p = (struct scat_gath_elem *)calloc(n, sizeof(struct scat_gath_elem));
+    lcp = inp;
+    in_len = strlen(inp);
+    if (0 == in_len)
+        *arr_elemsp = 0;
+    if ('-' == inp[0]) {        /* read from stdin */
+        pr2serr("%s: logic error: no stdin here\n", __func__);
+        goto err_out;
+    }
+
+    /* list of numbers (default decimal) on command line */
+    k = strspn(inp, "0123456789aAbBcCdDeEfFhHxXiIkKmMgGtTpPuU, ");
+    if (in_len != k) {
+        if (b_vb)
+            pr2serr("%s: error at pos %d\n", __func__, k + 1);
+        goto err_out;
+    }
+    j = 0;
+    full_pair = true;
+    for (k = 0, sge_p = res_p, split = false; k < n; ++k, ++sge_p) {
+        if (split) {
+            /* splitting given elem with large number_of_blocks into
+             * multiple elems within array being built */
+            ++j;
+            sge_p->lba = prev_lba + (uint64_t)max_nbs;
+            if (large_num > max_nbs) {
+                sge_p->num = (uint32_t)max_nbs;
+                prev_lba = sge_p->lba;
+                large_num -= max_nbs;
+            } else {
+                sge_p->num = (uint32_t)large_num;
+                split = false;
+                if (b_vb)
+                    pr2serr("%s: split large sg elem into %d element%s\n",
+                            __func__, j, (j == 1 ? "" : "s"));
+                goto check_for_next;
+            }
+            continue;
+        }
+        full_pair = false;
+        ll = sg_get_llnum(lcp);
+        if (-1 != ll) {
+            sge_p->lba = (uint64_t)ll;
+            cp = strchr(lcp, ',');
+            c2p = strchr(lcp, ' ');
+            if (NULL == cp) {
+                cp = c2p;
+                if (NULL == cp)
+                    break;
+            }
+            if (c2p && (c2p < cp))
+                cp = c2p;
+            lcp = cp + 1;
+        } else {
+            if (b_vb)
+                pr2serr("%s: error at pos %d\n", __func__,
+                        (int)(lcp - inp + 1));
+            goto err_out;
+        }
+        ll = sg_get_llnum(lcp);
+        if (ll >= 0) {
+            full_pair = true;
+            if (ll > max_nbs) {
+                sge_p->num = (uint32_t)max_nbs;
+                prev_lba = sge_p->lba;
+                large_num = ll - max_nbs;
+                split = true;
+                j = 1;
+                continue;
+            }
+            sge_p->num = (uint32_t)ll;
+        } else {    /* bad or negative number as number_of_blocks */
+            if (b_vb)
+                pr2serr("%s: bad number at pos %d\n", __func__,
+                        (int)(lcp - inp + 1));
+            goto err_out;
+        }
+check_for_next:
+        cp = strchr(lcp, ',');
+        c2p = strchr(lcp, ' ');
+        if (NULL == cp) {
+            cp = c2p;
+            if (NULL == cp)
+                break;
+        }
+        if (c2p && (c2p < cp))
+            cp = c2p;
+        lcp = cp + 1;
+    }       /* end of for loop over items in operand */
+
+    /* other than first pair, expect even number of items */
+    if ((k > 0) && (! full_pair)) {
+        if (b_vb)
+            pr2serr("%s:  expected even number of items: "
+                    "LBA0,NUM0,LBA1,NUM1...\n", __func__);
+        goto err_out;
+    }
+    *arr_elemsp = k + 1;
+    if (k == n) {
+        if (b_vb)
+            pr2serr("%s: array length exceeded\n", __func__);
+        goto err_out;
+    }
+    return res_p;
+err_out:
+    if (res_p)
+        free(res_p);
+    return NULL;
+}
+#endif
+
+static int
+file2sgl_helper56(FILE * fp, const char * fnp, bool def_hex, bool flexible,
+                  bool real_scan, int max_elems,
+                  struct scat_gath_elem * res_p, int * errp, bool b_vb)
+{
+    bool bit0;
+    bool unmapped = true;
+    bool pre_addr1 = true;
+    bool pre_hex_seen = false;
+    int in_len, k, j, m, ind;
+    const int64_t max_nbs_align = DDPT_LBAE_NUM_MAX - 0xd; /* 2**56 - 0x10 */
+    int off = 0;
+    int64_t ll;
+    uint64_t ull, prev_lba;
+    char * lcp;
+    struct scat_gath_elem * sge_p;
+    char line[1024];
+
+    for (j = 0, sge_p = res_p; ; ++j) {
+        if (NULL == fgets(line, sizeof(line), fp))
+            break;
+        // could improve with carry_over logic if sizeof(line) too small
+        in_len = strlen(line);
+        if (in_len > 0) {
+            if ('\n' == line[in_len - 1]) {
+                --in_len;
+                line[in_len] = '\0';
+            } else {
+                *errp = SG_LIB_SYNTAX_ERROR;
+                if (b_vb)
+                    pr2serr("%s: %s: line too long, max %d bytes\n",
+                            __func__, fnp, (int)(sizeof(line) - 1));
+                goto err_out;
+            }
+        }
+        if (in_len < 1)
+            continue;
+        lcp = line;
+        m = strspn(lcp, " \t");
+        if (m == in_len)
+            continue;
+        lcp += m;
+        in_len -= m;
+        if ('#' == *lcp)
+            continue;
+        if (pre_addr1 || pre_hex_seen) {
+            /* Accept lines with leading 'HEX' and ignore as long as there
+             * is one _before_ any LBA,NUM lines in the file. This allows
+             * HEX marked sgls to be concaternated together. */
+            if (('H' == toupper((uint8_t)lcp[0])) &&
+                ('E' == toupper((uint8_t)lcp[1])) &&
+                ('X' == toupper((uint8_t)lcp[2]))) {
+                pre_hex_seen = true;
+                if (def_hex)
+                    continue; /* bypass 'HEX' marker line if expecting hex */
+                else {
+                    if (flexible) {
+                        def_hex = true; /* okay, switch to hex parse */
+                        continue;
+                    } else {
+                        pr2serr("%s: %s: 'hex' string detected on line %d, "
+                                "expecting decimal\n", __func__, fnp, j + 1);
+                        *errp = SG_LIB_SYNTAX_ERROR;
+                        goto err_out;
+                    }
+                }
+            }
+        }
+        k = strspn(lcp, "0123456789aAbBcCdDeEfFhHxXbBdDiIkKmMgGtTpPuU, \t");
+        if ((k < in_len) && ('#' != lcp[k])) {
+            *errp = SG_LIB_SYNTAX_ERROR;
+            if (b_vb)
+                pr2serr("%s: %s: syntax error at line %d, pos %d\n",
+                        __func__, fnp, j + 1, m + k + 1);
+            goto err_out;
+        }
+        for (k = 0; k < 256; ++k) {
+            /* limit parseable items on one line to 256 */
+            if (def_hex) {      /* don't accept negatives or multipliers */
+                if (1 == sscanf(lcp, "%" SCNx64, &ull))
+                    ll = (int64_t)ull;
+                else
+                    ll = -1;    /* use (2**64 - 1) as error flag */
+            } else
+                ll = sg_get_llnum(lcp);
+            if (-1 != ll) {
+                ind = ((off + k) >> 1);
+                bit0 = !! (0x1 & (off + k));
+                if ((max_elems > 0) && (ind >= max_elems)) {
+                    *errp = SG_LIB_SYNTAX_ERROR;
+                    if (b_vb)
+                        pr2serr("%s: %s: array length exceeded\n", __func__,
+                                fnp);
+                    goto err_out;
+                }
+                if (bit0) {     /* bit0 set when decoding a NUM */
+                    const char * cp;
+                    const char * c2p;
+
+                    if (ll < 0) {
+                        *errp = SG_LIB_SYNTAX_ERROR;
+                        if (b_vb)
+                            pr2serr("%s: %s: bad number in line %d, at pos "
+                                    "%d\n", __func__, fnp, j + 1,
+                                    (int)(lcp - line + 1));
+                        goto err_out;
+                    }
+                    /* Look for trailing 'U' */
+                    cp = strchr(lcp, ',');
+                    c2p = strchr(lcp, ' ');
+                    if (NULL == cp)
+                        cp = c2p;
+                    else if (c2p && (c2p < cp))
+                        cp = c2p;
+                    if (cp && (cp > lcp))
+                        unmapped = ('U' == toupper(*(cp - 1)));
+                    else {
+                        int q = (int)strlen(lcp);
+
+                        if (q > 0)
+                            unmapped = ('U' == toupper(lcp[q - 1]));
+                        else
+                            unmapped = false;
+                    }
+                    if (ll > max_nbs_align) {
+                        int h = 1;
+
+                        /* split up this elem into multiple, smaller elems */
+                        do {
+                            if (real_scan) {
+                                sge_p->num = (uint64_t)max_nbs_align;
+                                if (unmapped)
+                                    sge_p->lbae_typ = EXTENT_TYPE_UNMAPPED;
+                                prev_lba = sge_p->lba;
+                                ++sge_p;
+                                sge_p->lba = prev_lba +
+                                             (uint64_t)max_nbs_align;
+                                ++h;
+                            }
+                            off += 2;
+                            ll -= max_nbs_align;
+                        } while (ll > max_nbs_align);
+                        if (b_vb && real_scan)
+                            pr2serr("%s: split large sg elem into %d element"
+                                    "%s\n", __func__, h, (h == 1 ? "" : "s"));
+                    }
+                    if (real_scan) {
+                        sge_p->num = (uint64_t)ll;
+                        if (unmapped)
+                            sge_p->lbae_typ = EXTENT_TYPE_UNMAPPED;
+                        ++sge_p;
+                    }
+                } else {        /* bit0 clear when decoding a LBA */
+                    if (pre_addr1)
+                        pre_addr1 = false;
+                    if (real_scan)
+                        sge_p->lba = (uint64_t)ll;
+                }
+            } else {    /* failed to decode number on line */
+                if ('#' == *lcp) { /* numbers before #, rest of line comment */
+                    --k;
+                    break;      /* goes to next line */
+                }
+                *errp = SG_LIB_SYNTAX_ERROR;
+                if (b_vb)
+                    pr2serr("%s: %s: error in line %d, at pos %d\n",
+                            __func__, fnp, j + 1, (int)(lcp - line + 1));
+                goto err_out;
+            }
+            lcp = strpbrk(lcp, " ,\t#");
+            if ((NULL == lcp) || ('#' == *lcp))
+                break;
+            lcp += strspn(lcp, " ,\t");
+            if ('\0' == *lcp)
+                break;
+        }       /* <<< end of for(k < 256) loop */
+        off += (k + 1);
+    }   /* <<< end of for(sge_p = res_p) loop, one iteration per line */
+    /* allow one items, but not higher odd number of items */
+    if ((off > 1) && (0x1 & off)) {
+        *errp = SG_LIB_SYNTAX_ERROR;
+        if (b_vb)
+            pr2serr("%s: %s: expect even number of items: "
+                    "LBA0,NUM0,LBA1,NUM1...\n", __func__, fnp);
+        goto err_out;
+    }
+    clearerr(fp);    /* even EOF on first pass needs this before rescan */
+    if (! real_scan)
+        rewind(fp);
+    return (1 == off) ? 1 : (off >> 1);
+err_out:
+    clearerr(fp);
+    if (! real_scan)
+        rewind(fp);
+    return -1;
+}
+
+#if 0
 static int
 file2sgl_helper(FILE * fp, const char * fnp, bool def_hex, bool flexible,
                 bool real_scan, int max_elems, struct scat_gath_elem * res_p,
@@ -2195,6 +2563,7 @@ err_out:
         rewind(fp);
     return -1;
 }
+#endif
 
 /* Read numbers from filename (or stdin), line by line (comma (or (single)
  * space) separated list); places starting_LBA,number_of_block pairs in an
@@ -2222,7 +2591,6 @@ file2sgl(const char * file_name, bool def_hex, bool flexible,
     const char * fnp;
     struct stat a_stat;
     struct scat_gath_elem * res_p = NULL;
-    struct scat_gath_elem sge_dummy;
 
     if (errp)
         *errp = 0;
@@ -2273,8 +2641,13 @@ file2sgl(const char * file_name, bool def_hex, bool flexible,
         }
     }
     if (countable) {
-        n = file2sgl_helper(fp, fnp, def_hex, flexible, false, 0, &sge_dummy,
-                            errp, b_vb);
+        struct scat_gath_elem sge_dummy;
+
+        sge_dummy.lba = 0;
+        sge_dummy.num = 0;
+        sge_dummy.lbae_typ = 0;
+        n = file2sgl_helper56(fp, fnp, def_hex, flexible, false, 0,
+                              &sge_dummy, errp, b_vb);
         if (n < 0)
             goto err_out;
     } else
@@ -2295,8 +2668,8 @@ file2sgl(const char * file_name, bool def_hex, bool flexible,
             pr2serr("%s: calloc: %s\n", __func__, safe_strerror(ENOMEM));
         return NULL;
     }
-    n = file2sgl_helper(fp, fnp, def_hex, flexible, true, m, res_p, errp,
-                        b_vb);
+    n = file2sgl_helper56(fp, fnp, def_hex, flexible, true, m, res_p, errp,
+                          b_vb);
     if (countable) {
         if (m != n) {
             pr2serr("%s: first pass found %d pairs, second one found %d "
@@ -2358,7 +2731,7 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
     int elems = itp->elems;
     int res = 0;
     int vb = op->verbose;
-    uint32_t rem_blks, num;
+    int64_t rem_blks, num;
     uint64_t off, lba;
     int64_t ablocks = n_blks;
     const struct scat_gath_elem * sge_p = itp->sglp + itp->it_e_ind;
@@ -2368,8 +2741,8 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
     while (ablocks > 0) {
         off = itp->it_bk_off + ablocks;
         lba = sge_p->lba;
-        num = on_last ? INT32_MAX - 1 : sge_p->num;
-        more = (off >= num);
+        num = on_last ? DDPT_LBAE_NUM_MAX : sge_p->num;
+        more = ((int64_t)off >= num);
         if (vb > 2)
             pr2serr("%s: [%s] off=%" PRId64 ", ablocks=%" PRId64 "  <<%s>>\n",
                     __func__, dip->dir_n, off, ablocks,
@@ -2377,9 +2750,9 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
         if (itp->it_e_ind >= elems) {
             if ((itp->it_e_ind > elems) || (off > 0)) {
                 if (vb)
-                    pr2serr("%s: [%s] incrementing iterator (%d,%u) past "
-                            "end\n", __func__, dip->dir_n, itp->it_e_ind,
-                            itp->it_bk_off);
+                    pr2serr("%s: [%s] incrementing iterator (%d,%" PRId64
+                            ") past end\n", __func__, dip->dir_n,
+                            itp->it_e_ind, itp->it_bk_off);
                 return -9999;
             }
         }
@@ -2387,8 +2760,9 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
             rem_blks = num - itp->it_bk_off;    /* rhs must be >= 0 */
             if ((rem_blks > 0) && fp) {
                 if (vb > 2)
-                    pr2serr("  ... %s%s LBA=0x%" PRIx64 ", num_blks=%u, "
-                            "b_off=%d\n", (csp->reading ? "<<<" : ">>>"),
+                    pr2serr("  ... %s%s LBA=0x%" PRIx64 ", num_blks=%"
+			    PRIx64 ", b_off=%d\n",
+                            (csp->reading ? "<<<" : ">>>"),
                             ((csp->reading && (! in_side)) ? "[out]" : ""),
                             lba + itp->it_bk_off, rem_blks, b_off);
                 if (in_side) {
@@ -2437,11 +2811,12 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
             itp->it_bk_off = 0;
             ++sge_p;
         } else {  /* last: move iter (and call *fp) within current sgl elem */
-            rem_blks = (uint32_t)ablocks;
+            rem_blks = ablocks;
             if (fp) {
                 if (vb > 2)
-                    pr2serr("  ... %s%s LBA=0x%" PRIx64 ", num_blks=%u, "
-                            "b_off=%d\n", (csp->reading ? "<<<" : ">>>"),
+                    pr2serr("  ... %s%s LBA=0x%" PRIx64 ", num_blks=%"
+                            PRIx64 ", b_off=%d\n",
+                            (csp->reading ? "<<<" : ">>>"),
                             ((csp->reading && (! in_side)) ? "[out]" : ""),
                             lba + itp->it_bk_off, rem_blks, b_off);
                 if (in_side) {
@@ -2480,7 +2855,7 @@ sgl_iter_forward_blks(struct dev_info_t * dip, struct sgl_iter_t * itp,
             if (csp->cur_countp)
                 *csp->cur_countp += rem_blks;
             ablocks -= (int64_t)rem_blks;
-            itp->it_bk_off = (uint32_t)off;
+            itp->it_bk_off = off;
             break;
         }
     }
@@ -2549,8 +2924,9 @@ cp_via_sgl_iter(struct dev_info_t * dip, struct cp_state_t * csp,
                 pr2serr("%s: [%s] iterator at end\n", __func__, arg_str);
         }
         if (vb)
-            pr2serr("%s: [%s] iterator: %d,%u + %d blocks exceeds range\n",
-                    __func__, arg_str, e_ind, itp->it_bk_off, n_blks);
+            pr2serr("%s: [%s] iterator: %d,%" PRIu64 " + %d blocks exceeds "
+                    "range\n", __func__, arg_str, e_ind, itp->it_bk_off,
+                    n_blks);
         return -9999;
     }
     if (vb > 3) {
@@ -2566,7 +2942,8 @@ cp_via_sgl_iter(struct dev_info_t * dip, struct cp_state_t * csp,
 }
 
 /* id_str may be NULL (if so replace by "unknown"), supply to enhance verbose
- * output. */
+ * output. If show_sgl and lbae_typ is 0 then not shown in output. If
+ * to_stdout is false then sent to stderr. */
 void
 sgl_print(struct sgl_info_t * sgli_p, bool skip_meta, const char * id_str,
           bool to_stdout, bool show_sgl)
@@ -2597,6 +2974,8 @@ sgl_print(struct sgl_info_t * sgli_p, bool skip_meta, const char * id_str,
 
             fprintf(fp, "    lba: 0x%" PRIx64 ", number: 0x%" PRIx64,
                     sgep->lba, lnum);
+            if (sgep->lbae_typ != 0)
+                fprintf(fp, ", lbae_typ: 0x%x", sgep->lbae_typ);
             if (sgep->lba > 0)
                 fprintf(fp, " [next lba: 0x%" PRIx64 "]", sgep->lba + lnum);
             fprintf(fp, "\n");
@@ -2614,21 +2993,24 @@ sge_print(const struct scat_gath_elem * sgep, const char * id_str,
     const char * caller = id_str ? id_str : "unknown";
     FILE * fp = to_stdout ? stdout : stderr;
 
-    fprintf(fp, "%s    lba: 0x%" PRIx64 ", number: 0x%" PRIx64 "\n", caller,
+    fprintf(fp, "%s    lba: 0x%" PRIx64 ", number: 0x%" PRIx64, caller,
             sgep->lba, lnum);
+    if (sgep->lbae_typ != 0)
+        fprintf(fp, ", lbae_typ: 0x%x", sgep->lbae_typ);
+    else
+        fprintf(fp, "\n");
 }
 
-/* Assumes sgli_p->elems and sgli_p->slp are setup and the other fields
- * in struct sgl_info_t are zeroed. This function will populate the other
- * fields in that structure. Does one pass through the scatter gather list
- * (array). Sets these fields in struct sgl_info_t: fragmented, lowest_lba,
- * high_lba_p1, monotonic, overlapping, sum and sum_hard. Degenerate
- * elements (i.e. those with 0 blocks) are ignored apart from when one is
- * last which makes sum_hard false and its LBA becomes high_lba_p1 if it
- * is the highest in the list. An empty sgl is equivalent to a 1 element
- * list with [0, 0], so sum_hard==false, monit==true, fragmented==false
- * overlapping ==false . id_str may be NULL, present to enhance verbose
- * output. */
+/* Assumes sgli_p->elems and sgli_p->sglp are setup. This function will
+ * populate all the _other_ fields in *sgli_p . It does one pass through the
+ * scatter gather list (array). The fields in struct sgl_info_t set are
+ * fragmented, lowest_lba, high_lba_p1, monotonic, overlapping, sum and
+ * sum_hard. Degenerate elements (i.e. those with 0 blocks) are ignored
+ * apart from when one is last which makes sum_hard false and its LBA
+ * becomes high_lba_p1 if it is the highest in the list. An empty sgl is
+ * equivalent to a 1 element list with [0, 0], so sum_hard==false,
+ * monit==true, fragmented==false overlapping ==false . id_str may be
+ * NULL, provided to enhance verbose output. */
 void
 sgl_sum_scan(struct sgl_info_t * sgli_p, const char * id_str, bool show_sgl,
              bool b_vb)
@@ -2927,11 +3309,11 @@ sgl_iter_print(const struct sgl_iter_t * itp, const char * leadin,
     if (NULL == leadin)
         leadin = "";
     if (in_hex)
-        fprintf(fp, "%s e_index=0x%x, blk_off=0x%x", leadin, itp->it_e_ind,
-                itp->it_bk_off);
+        fprintf(fp, "%s e_index=0x%x, blk_off=0x%" PRIx64 , leadin,
+                itp->it_e_ind, itp->it_bk_off);
     else
-        fprintf(fp, "%s e_index=%d, blk_off=%d", leadin, itp->it_e_ind,
-                itp->it_bk_off);
+        fprintf(fp, "%s e_index=%d, blk_off=%" PRId64 , leadin,
+                itp->it_e_ind, itp->it_bk_off);
     if (index_only) {
         fprintf(fp, "\n");
         return;
@@ -3035,6 +3417,7 @@ iter_add_process(struct sgl_iter_t * ip, uint64_t blk_count,
 
     a_sge.lba = 0;
     a_sge.num = 0;
+    a_sge.lbae_typ = 0;
     if ((NULL == ip) || (NULL == a_fp) || (NULL == fp)) {
         pr2serr("%s: bad %s argument\n", __func__,
                 (ip ? (a_fp ? "FILE *" : "a_funcp") : "iter_p" ));
@@ -3071,6 +3454,7 @@ iter_add_process(struct sgl_iter_t * ip, uint64_t blk_count,
         lba = sgep->lba + it_off;
         num -= it_off;  /* number remaining in current element */
         a_sge.lba = lba;
+        a_sge.lbae_typ = sgep->lbae_typ;
         if (blk_count <= num) {
             if ((rblks + blk_count) >= num) {
                 if ((vb > 3) && (blk_count != num))
@@ -3116,13 +3500,15 @@ int
 output_sge_f(FILE * fp, const struct scat_gath_elem * sgep, int hex, int vb)
 {
     uint64_t lnum = sgep->num;  /* sgep->num is 56 bits wide */
+    const char * lf = (EXTENT_TYPE_UNMAPPED == sgep->lbae_typ) ?
+                      "U\n" : "\n";
 
     if (0 == hex)
-        fprintf(fp, "%" PRIu64 ",%" PRIu64 "\n", sgep->lba, lnum);
+        fprintf(fp, "%" PRIu64 ",%" PRIu64 "%s", sgep->lba, lnum, lf);
     else if (1 == hex)
-        fprintf(fp, "0x%" PRIx64 ",0x%" PRIx64 "\n", sgep->lba, lnum);
+        fprintf(fp, "0x%" PRIx64 ",0x%" PRIx64 "%s", sgep->lba, lnum, lf);
     else if (hex > 1)
-        fprintf(fp, "%" PRIx64 ",%" PRIx64 "\n", sgep->lba, lnum);
+        fprintf(fp, "%" PRIx64 ",%" PRIx64 "%s", sgep->lba, lnum, lf);
     if (ferror(fp)) {
         if (vb)
             pr2serr("%s: failed during formatted write to output sgl\n",
@@ -3135,12 +3521,13 @@ output_sge_f(FILE * fp, const struct scat_gath_elem * sgep, int hex, int vb)
 
 /* Calculates difference between iterators, logically: res <-- lhs - rhs
  * Checks that lhsp and rhsp have same underlying sgl, if not returns
- * INT_MIN. Assumes iterators close enough for result to lie in range
- * from (-INT_MAX) to INT_MAX (inclusive). */
-int
+ * -DDPT_LBAE_NUM_MAX. Assumes iterators close enough for result to lie in
+ * range from -DDPT_LBAE_NUM_MAX to DDPT_LBAE_NUM_MAX (inclusive). */
+int64_t
 sgl_iter_diff(const struct sgl_iter_t * lhsp, const struct sgl_iter_t * rhsp)
 {
-    int res, k, r_e_ind, l_e_ind;
+    int k, r_e_ind, l_e_ind;
+    int64_t res;
     const struct scat_gath_elem * sgep;
 
     if (! (lhsp && rhsp && (lhsp->sglp == rhsp->sglp) &&
@@ -3152,21 +3539,21 @@ sgl_iter_diff(const struct sgl_iter_t * lhsp, const struct sgl_iter_t * rhsp)
     l_e_ind = lhsp->it_e_ind;
     if (l_e_ind < r_e_ind) { /* so difference will be negative */
         res = sgl_iter_diff(rhsp, lhsp);        /* cheat */
-        if (INT_MIN == res)
+        if (-(int64_t)DDPT_LBAE_NUM_MAX == res)
             return res;
         return -res;
     } else if (l_e_ind == r_e_ind)
-        return (int)lhsp->it_bk_off - (int)rhsp->it_bk_off;
+        return lhsp->it_bk_off - rhsp->it_bk_off;
     /* (l_e_ind > r_e_ind) so (lhs > rhs) */
     sgep = rhsp->sglp + r_e_ind;
     res = (int)sgep->num - rhsp->it_bk_off;
     for (k = 1, ++sgep; (r_e_ind + k) < l_e_ind; ++k, ++sgep) {
         // pr2serr("iter_diff: k=%d, res=%d, num=%d\n", k, res,
         //         (int)sgep->num);
-        res += (int)sgep->num;
+        res += (int64_t)sgep->num;
     }
     res += lhsp->it_bk_off;
-    // pr2serr("iter_diff: at exit res=%d\n", res);
+    // pr2serr("iter_diff: at exit res=%" PRId64 "\n", res);
     return res;
 }
 

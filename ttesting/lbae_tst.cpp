@@ -278,27 +278,6 @@ action_enum(void)
            );
 }
 
-/* Print statistics (to stdout) */
-static void
-pr_statistics(const sgl_stats & sst, FILE * fp)
-{
-    fprintf(fp, "Number of elements: %d, number of degenerates: %d\n",
-            sst.elems, sst.num_degen);
-    if (sst.not_mono_desc && sst.not_mono_asc)
-        fprintf(fp, "  not monotonic, ");
-    else if ((! sst.not_mono_desc) && (! sst.not_mono_asc))
-        fprintf(fp, "  monotonic (both), ");
-    else if (sst.not_mono_desc)
-        fprintf(fp, "  monotonic ascending, %s, ",
-                sst.fragmented ? "fragmented" : "linear");
-    else
-        fprintf(fp, "  monotonic descending, %s, ",
-                sst.fragmented ? "fragmented" : "linear");
-    fprintf(fp, "last degenerate: %s\n", sst.last_degen ? "yes" : "no");
-    fprintf(fp, "  lowest,highest LBA: 0x%" PRIx64 ",0x%" PRIx64 "  block "
-            "sum: %" PRId64 "\n", sst.lowest_lba, sst.highest_lba, sst.sum);
-}
-
 /* Print scatter gather list (to stdout if fp is NULL) */
 static void
 pr_sgl(const struct scat_gath_elem * first_elemp, int num_elems, bool in_hex,
