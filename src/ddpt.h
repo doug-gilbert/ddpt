@@ -321,15 +321,17 @@ struct chs_t {
 };
 
 
-/* Iterator on a scatter gather list (implemented as an array). IFILE and
- * OFILE have iterators, not OFILE2. The iterator is a "post increment" style
- * starting at [0,0]. If the sgl is accessed in a linear fashion, after the
- * last IO the iterator will be at [<elems>, 0]. */
+/* This iterator is a LBA pointer/accessor into a scatter gather list which
+ * is implemented as an array. IFILE and OFILE have iterators, but not
+ * OFILE2. Often use this notation: [it_e_ind, it_bk_off] to describe an
+ * iterator instance. The iterator is a "post increment" style starting at
+ * [0,0]. If the sgl is accessed in a linear fashion then after the last IO
+ * the iterator will be at [elems, 0]. */
 struct sgl_iter_t {
     bool extend_last;   /* hack for extending (sglp + elems - 1)->num */
     int elems;          /* elements in sglp array */
     int it_e_ind;       /* iterator element index into sglp array */
-    int64_t it_bk_off;  /* iterator: 0 <= it_blk_off < (sglp + i_e_ind)->num */
+    int64_t it_bk_off;  /* iterator: 0 <= it_blk_off < (sglp+it_e_ind)->num */
     /* underlying (what iterator points to) and filepos, if needed */
     struct scat_gath_elem * sglp;  /* start of scatter gather list array */
     int64_t filepos;    /* file 'pos' is a byte offset in reg/block file,
@@ -346,6 +348,9 @@ struct sgl_info_t {
                          * one LBA is in two sgl elements. Makes sgl
                          * sensitive to order its elements are processed */
     bool sum_hard;      /* 'num' in last element of 'sgl' is > 0 */
+    bool already_done;  /* guard against being run twice */
+    int num_unmapped_typ;  /* number of lbae_typ's that are unmapped (or
+                            * anchored) in the sglp array */
     int elems;          /* number of elements; when 0 'sgl' must be NULL */
     int64_t high_lba_p1;  /* highest LBA plus 1, next write from and above */
     int64_t lowest_lba; /* initialized to INT64_MAX */
@@ -493,6 +498,8 @@ struct flags_t {
     bool nofm;          /* tape: no filemark on close */
     bool nopad;         /* tape: no pad on partial writes */
     bool norcap;        /* no READ CAPACITY calls on pt */
+    bool nosparse;      /* ddpt_sparse has sparse set on IFILE and OFILE
+                         * by default, may want to suppress it */
     bool nowrite;       /* don't write to OF */
     bool odx;           /* xcopy(LID4), sbc-3's POPULATE TOKEN++ */
     bool pad;           /* pad with zeros partial (trailing) pt writes; also
@@ -758,8 +765,18 @@ struct scat_gath_elem * file2sgl(const char * file_name, bool def_hex,
 void sgl_sum_scan(struct sgl_info_t * sgli_p, const char * id_str,
                   bool show_sgl, bool b_verbose);
 
+/* Allocates and then populates a scatter gether list (array) and returns
+ * it via *sgl_pp. Return of 0 is okay, else error number (in which case
+ * NULL is written to *sgl_pp) . */
+#if 0
+int skip_seek(struct opts_t * op, const char * key, const char * buf,
+              struct scat_gath_elem ** sgl_pp, int * num_elems_p);
+#endif
+int do_skip(struct opts_t * op, const char * key, const char * buf);
+int do_seek(struct opts_t * op, const char * key, const char * buf);
+
 /* Prints sgl to stderr or stdout. */
-void sgl_print(struct sgl_info_t * sgli_p, bool skip_meta,
+void sgl_print(const struct sgl_info_t * sgli_p, bool skip_meta,
                const char * id_str, bool to_stdout, bool show_sg);
 
 /* Prints a single sge (scatter gather list element) to stderr or stdout. */
@@ -831,14 +848,16 @@ int cp_via_sgl_iter(struct dev_info_t * dip, struct cp_state_t * csp,
  * is written to *sge_pp. On error returns negated error number and
  * NULL is written to *sge_pp . The caller is responsible for freeing
  * memory associated with *sge_pp . */
-int build_sgl(struct scat_gath_elem ** sge_pp, int64_t count, int64_t offs);
+int build_sgl(struct scat_gath_elem ** sge_pp, int64_t count, int64_t offs,
+              uint8_t lbae_typ);
 /* Builds single element sgl with (*sge_pp)->num==0 . */
-int build_degen_sgl(struct scat_gath_elem ** sge_pp, int64_t start_lba);
+int build_degen_sgl(struct scat_gath_elem ** sge_pp, int64_t start_lba,
+                    uint8_t lbae_typ);
 /* Similar to build_sgl but appends to existing sgl whose length is cur_elems.
  * Note that *sge_pp will probably change (in which case the previous *sge_pp
  * is freed). */
 int append2sgl(struct scat_gath_elem ** sge_pp, int cur_elems,
-               int64_t extra_blks, int64_t start_lba);
+               int64_t extra_blks, int64_t start_lba, uint8_t lbae_typ);
 
 /* Returns true if associated iterator is monotonic (increasing) and not
  * fragmented. Empty sgl and single element degenerate considered linear.
@@ -896,6 +915,14 @@ bool sgl_eq_f(const struct scat_gath_elem * lsgep, int lelems, int l_bk_off,
 bool sgl_iter_eq(const struct sgl_iter_t * lhsp,
                  const struct sgl_iter_t * rhsp, bool allow_partial);
 
+// These integer values are defined by T10 draft SBC-5 in the Provisioning
+// Status field of the response to SCSI GET LBA STATUS command.
+bool is_prov_status_mapped(int prov_status);
+
+// The LBA Extent Type field is a component (8 bits wide) of each scatter
+// gather element (also known as a LBA Extent). More values may be added.
+bool is_lba_extent_mapped(uint8_t lbae_typ);
+
 
 /* defined in ddpt_pt.c */
 void * pt_construct_obj(void);
@@ -943,8 +970,9 @@ int do_odx(struct opts_t * op);
 
 /* defined in ddpt_cl.c */
 int ddpt_cl_parse(struct opts_t * op, int argc, char * argv[],
-                  const char * version_str, int jf_depth);
-void ddpt_usage(int help);
+                  const char * version_str, int jf_depth,
+                  bool is_ddpt_sparse);
+void ddpt_usage(int help, bool is_ddpt_sparse);
 
 
 #ifdef SG_LIB_WIN32

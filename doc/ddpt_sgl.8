@@ -1,4 +1,4 @@
-.TH DDPT_SGL "8" "2026-11-12" "ddpt\-0.98" DDPT
+.TH DDPT_SGL "8" "2026-12-12" "ddpt\-0.98" DDPT
 .SH NAME
 ddpt_sgl \- helper for ddpt utility's scatter gather lists
 .SH SYNOPSIS
@@ -6,10 +6,11 @@ ddpt_sgl \- helper for ddpt utility's scatter gather lists
 [\fI\-\-action=ACT\fR] [\fI\-\-a\-sgl=SGL\fR] [\fI\-\-b\-sgl=SGL\fR]
 [\fI\-\-chs=CHS\fR] [\fI\-\-degen=DV\fR] [\fI\-\-document\fR]
 [\fI\-\-elem=SE[,LE]\fR] [\fI\-\-extension=FNE\fR] [\fI\-\-flexible\fR]
-[\fI\-\-help\fR] [\fI\-\-hex\fR] [\fI\-\-iaf=IAF\fR] [\fI\-\-index=IA\fR]
-[\fI\-\-interleave=IL\fR] [\fI\-\-non\-overlap\fR] [\fI\-\-out=O_SGL\fR]
-[\fI\-\-quiet\fR] [\fI\-\-round=RB\fR] [\fI\-\-sort\-cmp=SC\fR]
-[\fI\-\-stats\fR] [\fI\-\-verbose\fR] [\fI\-\-version\fR]
+[\fI\-\-get\-lba\-js=JSF\fR] [\fI\-\-help\fR] [\fI\-\-hex\fR]
+[\fI\-\-iaf=IAF\fR] [\fI\-\-index=IA\fR] [\fI\-\-interleave=IL\fR]
+[\fI\-\-non\-overlap\fR] [\fI\-\-out=O_SGL\fR] [\fI\-\-quiet\fR]
+[\fI\-\-round=RB\fR] [\fI\-\-sort\-cmp=SC\fR] [\fI\-\-stats\fR]
+[\fI\-\-verbose\fR] [\fI\-\-version\fR]
 .SH DESCRIPTION
 .\" Add any additional description here
 This utility is a scatter gather list helper for the ddpt utility which
@@ -136,6 +137,11 @@ the 'H' in the invocation needs to match the 'HEX' in the file. With this
 option a file can be invoked with '@' and if a line with 'HEX' is parsed
 before any numbers then it switches to hexadecimal mode; so that all the
 parsed numbers are assumed to be in hexadecimal.
+.TP
+\fB\-g\fR, \fB\-\-get\-lba\-js\fR=\fIJSF\fR
+\fIJSF\fR is assumed to be the name of a file containing JSON generated
+by the sg_get_lba_status utility found in the sg3_utils package.
+>>>>>> yyyyyyyyyyy more to follow <<<<<<<<<<<<<<
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 outputs the usage message summarizing command line options then exits.
@@ -500,4 +506,4 @@ Copyright \(co 2020\-2026 Douglas Gilbert
 This software is distributed under a FreeBSD license. There is NO
 warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 .SH "SEE ALSO"
-.B ddpt(8), ddptctl(8)
+.B ddpt(8), ddptctl(8), ddpt_sparse(8), sg_get_lba_status(sg3_utils)

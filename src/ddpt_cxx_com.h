@@ -40,16 +40,15 @@
 typedef std::vector<struct scat_gath_elem> sgl_vect;
 
 
-/* An LBA extent is a contiguous number of logical blocks starting
- * at a given LBA. struct lba_extent_w_typ holds an LBA extent in 16
- * bytes where the LBA is held in 8 bytes, the number of blocks is
- * is held in 7 bytes and the LBA Extent type is held in 1 byte.
- * It is designed to interwork with struct scat_gath_elem which is
- * 12 bytes long (8 bytes for the LBA, 4 bytes for the number of
- * logical blocks). (i.e. 8+8 bytes) want a 7 byte
- * num (56 bits) and a byte-sized lbae_typ
- * to indicate unknown/mapped/
- * unmapped/de-allocated/anchored .
+/* An LBA extent is a contiguous number of logical blocks starting at a given
+ * LBA. struct lba_extent_w_typ holds an LBA extent in 16 bytes where the LBA
+ * is held in 8 bytes, the number of blocks is held in 7 bytes and the LBA
+ * Extent type is held in 1 byte. It is designed to interwork with struct
+ * scat_gath_elem which is C structure with the same data layout. The LBA
+ * Extent Type field is called lbae_typ and its primary use is to indicate
+ * the extents provisioning status. All blocks in the extent are assumed to
+ * have the same provisioning status. Provisioning states such as
+ * unknown/mapped/unmapped/de-allocated/anchored can be supported.
  */
 struct lba_extent_w_typ : public /* struct */ scat_gath_elem {
 public:
@@ -99,10 +98,14 @@ private:
 };
 
 // sgl_desc objects hold a scatter gather list (as a std::vector ) and
-// associated data.
+// associated data. All scatter gather list elements are assumed to have
+// the same logical block size.
 struct sgl_desc {
 public:
     explicit sgl_desc() noexcept { }
+
+    explicit sgl_desc(const sgl_vect & svec, uint32_t bs = 512) noexcept
+                   : v_(svec), bs_(bs) { }
 
     sgl_desc(const sgl_desc & oth) noexcept
              : v_(oth.v_), index_arr_(oth.index_arr_) { }
@@ -112,6 +115,7 @@ public:
 
     sgl_vect & get_sgl() { return v_; }
     const sgl_vect & get_sgl() const { return v_; }
+    struct scat_gath_elem operator[](int ind) noexcept { return v_[ind]; }
 
     uint32_t bs() const { return bs_; }
     void set_bs(uint32_t bs) { bs_ = bs; }

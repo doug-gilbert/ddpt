@@ -179,7 +179,7 @@ The individual executables will be in the <src_top_level_dir>/build/src
 directory. The deb and rpm packages should be in the
 <src_top_level_dir>/build directory. There is no need to call the
 <src_top_level_dir>/cmake_del_artifacts.sh script. Once the packages
-and/or indivudual executable have been copied out of the build
+and/or individual executable have been copied out of the build
 sub-directory, all of cmake's artifact files can be removed with:
     # rm -rf <src_top_level_dir>/build/
 
@@ -187,7 +187,7 @@ License
 -------
 This utility is covered by a FreeBSD license also known as the BSD 3-clause
 license (see Wikipedia). The intention of the author is that both open
-source and commercial entities can re-use this code. Naturally attribution
+source and commercial entities can reuse this code. Naturally attribution
 and improvement/bug feedback are encouraged.
 
 Notes

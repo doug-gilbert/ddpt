@@ -1,4 +1,4 @@
-.TH DDPT "8" "2026-11-12" "ddpt\-0.98" DDPT
+.TH DDPT "8" "2026-12-12" "ddpt\-0.98" DDPT
 .SH NAME
 ddpt \- copies data between files and storage devices. Support for
 devices that understand the SCSI command set.
@@ -1085,7 +1085,9 @@ ddpt source with the filename extension ".jf".
 .SH SCATTER GATHER LISTS
 Each element of a scatter gather list (sgl, plural: sgl_s) is made up of a
 starting logical block address (LBA, plural: LBAs), and a number of
-contiguous logical blocks (NUM) to be accessed from that starting LBA.
+contiguous logical blocks (NUM) to be accessed from that starting LBA. The
+T10 standards use the term "LBA extent" to describe that pair but 'element'
+of a scatter gather list will be used instead.
 .PP
 The \fIskip=SKIP\fR and \fIseek=SEEK\fR options (and their aliases) can take
 scatter gather lists. These can be explicit on the command line, fed in
@@ -1141,9 +1143,9 @@ is scanned to determine if it is monotonic and whether it has overlapping
 elements. The term monotonic is used to indicate whether each LBA is in
 ascending order, with each LBA greater than the previous element's LBA.
 Overlapping refers to the situation when any element's LBA range intersects
-with any other element's range. Elements that have zero number of
-blocks (described here as "degenerate") are ignored for determining
-monotonic and overlapping (and the lowest LBA). Overlapping elements are not
+with any other element's range. Elements that have zero blocks (described
+here as "degenerate") are ignored for determining monotonic and
+overlapping (and the lowest LBA). Overlapping elements are not
 ideal (but not necessarily fatal). The above mentioned WRITE SCATTERED
 command allows the medium's logic to write elements in any order it prefers.
 That means if elements overlap, then the user doesn't know which one gets
@@ -1153,7 +1155,6 @@ case (so this utility doesn't do it) but easy in the case of a monotonic
 sgl (so this utility does do it). Warnings are issued in dangerous
 situations, with the force flag allowing the warning to be overridden.
 .PP
-A degenerate sgl element is one that has zero in its NUM field.
 Normally degenerate elements are ignored with some exceptions. The
 definition of the SCSI WRITE SCATTERED command clearly states that degenerate
 elements are valid, thus do not cause an error, but cause no associated
@@ -1188,7 +1189,11 @@ command does with its skip= and seek= options.
 Some sgl implementation details: LBAs are stored in 64 bit integers which
 is more than sufficient to span even the largest disk array behind a logical
 device, even if the block size is one byte, which is unlikely. The NUM field
-is a 32 bit integer and this is more problematic. The reason is that SCSI
+is a 56 bit integer. This allows a single sgl element to represent the
+largest foreseeable storage device, even when \fIBS\fR is 1. 8 bits are used
+for the lbae_typ (LBA Extent TYPe). Overall a sgl element has 8+7+1 bytes
+for a total of 16 bytes. Note that most sgl representations use a 8+4 bytes
+format with the NUM restricted to UINT32_MAX blocks. The reason is that SCSI
 WRITE commands (and their variants) only allocate at most a 32 bit integer
 for this value. Further, modern operating systems do not allow any driver
 to get large amounts of contiguous system RAM, even if the machine has it
@@ -1205,6 +1210,21 @@ variants) is used with an elevated value.
 .PP
 There is a helper utility called ddpt_sgl in this package for generating,
 manipulating and checking scatter gather lists. See its manpage.
+.PP
+An experimental feature has been added to scatter gather lists to address
+the issue that a trailing unmapped extent on a \fIOFILE\fR cannot be
+described. The feature is to allow a 'U' suffix on the 'number' value
+of the final OFILE LBA extent (i.e the sequence of LBA extents following
+a 'seek=' operand). Something like this:
+    ddpt if=/dev/urandom of=t.bin bs=512 seek=0,512,1024,1024,4096,1024U
+.br
+Assuming t.bin is a regular file this will cause the ftruncate() system call
+to be invoked on t.bin at file pointer (offset) 4096+1024 . If t.bin did not
+exist or was relatively small, that ftruncate() call will extend the length
+of t.bin with a "hole" (see lseek(2)'s description). Conversely if t.bin
+was a long file then that ftruncate() call could shorten it, beware. Note
+that the default action of ddpt, sg_dd and friends is to overwrite
+\fIOFILE\fR as this is what makes sense for block (storage) devices.
 .SH SANITY CHECKS
 With powerful data tools, the ability to accidentally overwrite and hence
 lose important data is ever present. So a significant portion of the code

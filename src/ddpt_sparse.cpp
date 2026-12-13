@@ -38,14 +38,8 @@
 #include <iostream>
 #include <vector>
 #include <iterator>
-// #include <map>
-// #include <list>
 #include <algorithm>
 #include <system_error>
-// #include <thread>
-// #include <mutex>
-// #include <chrono>
-// #include <atomic>
 #include <random>       /* iota() needs this */
 
 /* Need _GNU_SOURCE for O_DIRECT */
@@ -66,7 +60,8 @@
 #include <inttypes.h>
 #include <sys/stat.h>
 
-static const char * ddpt_sparse_version_str = "0.98 20261112 [svn: r436]";
+
+static const char * ddpt_sparse_version_str = "0.98 20261212 [svn: r437]";
 
 static const char * my_name = "ddpt_sparse: ";
 
@@ -128,6 +123,7 @@ static const char * my_name = "ddpt_sparse: ";
 
 #include "ddpt.h"
 #include "ddpt_sgl.h"
+#include "ddpt_cxx_com.h"
 #include "sg_lib.h"
 #include "sg_pr2serr.h"
 
@@ -141,6 +137,110 @@ static int cp_read_of_pt(struct opts_t * op, struct cp_state_t * csp,
 static int cp_read_of_block_reg(struct opts_t * op, struct cp_state_t * csp,
                                 uint8_t * bp);
 
+// Find and append to sdesc, all mapped LBA extents and unmapped LBA extents
+// (holes), in fd (IFILE or OFILE file descriptor). Uses lseek(2) with a
+// 'whence' (third argument) of SEEK_DATA or SEKK_HOLE (POSIX.1-2024).
+// Expects _one_ element in sdesc on entry whose "lba" is the starting byte
+// offset and its "num" is the number of bytes to examine beyond the start.
+// Assumes a regular file (e.g. if permitted fd of /dev/zero would be bad).
+// Attempts to set file pointer associated with fd back to where is started.
+static int
+reg_scan4holes(int fd, sgl_desc & sdesc, const struct opts_t * op)
+{
+    bool lseek_success = false;
+    const int vb = op->verbose;
+    int err { };
+
+    if (sdesc.size() < 1)
+        return SG_LIB_LOGIC_ERROR;
+    const off_t start { (int64_t)sdesc[0].lba };
+    off_t cur { start };
+    const off_t end { start + (int64_t)sdesc[0].num };
+    off_t data, hole;
+    uint64_t num;
+
+    if (vb > 3)
+        pr2serr("%s: block_size=%d, num=%" PRIu64 "\n", __func__,
+                sdesc.bs(), sdesc[0].num);
+    data = lseek(fd, 0, SEEK_CUR);      // get current file pointer offset
+    if ((off_t)-1 == data)
+        goto fini;
+    if (start != data) {
+        if ((off_t)-1 == lseek(fd, start, SEEK_SET))
+            goto fini;
+    }
+    lseek_success = true;
+
+    while (cur < end) {
+        /* Find the next data extent. */
+        data = lseek(fd, cur, SEEK_DATA);
+        if ((off_t)-1 == data) {
+            if (errno == ENXIO) {
+                /* No more data: remainder is a hole. */
+                num = end - cur;
+                if (1 == sdesc.size())
+                    sdesc.get_sgl()[0] = {(uint64_t)cur, num};
+                else
+                    sdesc.append(lba_extent_w_typ((uint64_t)cur, num,
+                                                  EXTENT_TYPE_UNMAPPED));
+                if (vb > 1)
+                    pr2serr("%s: last HOLE: [0x%" PRIx64 ", 0x%" PRIx64
+                            "]\n", __func__, (uint64_t)cur, num);
+                break;
+            } else {
+                err = errno;
+                goto fini;
+            }
+        }
+        /* A hole exists before the next data extent. */
+        if (data > cur) {
+            num = data - cur;
+            if (1 == sdesc.size())
+                sdesc.get_sgl()[0] = {
+                        lba_extent_w_typ((uint64_t)cur, num,
+                                         EXTENT_TYPE_UNMAPPED) };
+            else
+                sdesc.append(lba_extent_w_typ((uint64_t)cur, num,
+                                              EXTENT_TYPE_UNMAPPED));
+            if (vb > 1)
+                pr2serr("%s: HOLE: [0x%" PRIx64 ", 0x%" PRIx64 "]\n",
+                        __func__, (uint64_t)cur, num);
+        }
+        /* Find the end of this data extent. */
+        hole = lseek(fd, data, SEEK_HOLE);
+        if ((off_t)-1 == hole) {
+            err = errno;
+            goto fini;
+        }
+        if (hole > end)
+            hole = end;     /* stop sgl at end (not beyond) */
+        num = hole - data;
+        if (1 == sdesc.size())
+            sdesc.get_sgl()[0] = {
+                lba_extent_w_typ((uint64_t)data, num, EXTENT_TYPE_MAPPED) };
+        else
+            sdesc.append(
+                lba_extent_w_typ((uint64_t)data, num, EXTENT_TYPE_MAPPED));
+        if (vb > 1)
+            pr2serr("%s: DATA: [0x%" PRIx64 ", 0x%" PRIx64 "]\n",
+                    __func__, (uint64_t)data, num);
+        cur = hole;
+    }           // end of while loop
+fini:
+    if (err) {
+        if (EBADF == err)
+            return SG_LIB_FILE_ERROR;
+        else if (EOVERFLOW == err)
+            err = SG_LIB_LBA_OUT_OF_RANGE;
+        else
+            err = SG_LIB_CAT_INVALID_PARAM;
+    }
+    // need to return file pointer to where we think it started
+    if (lseek_success && ((off_t)-1 == lseek(fd, start, SEEK_SET)))
+        pr2serr("%s: trailing lseek(SEEK_SET) failed errno=%d", __func__,
+                errno);
+    return err;
+}
 
 /* Returns open input file descriptor (>= 0) or a negative value
  * (sg3_utils style error code) if error.
@@ -519,7 +619,18 @@ calc_count_in(struct opts_t * op, int64_t * in_num_blksp)
             perror("fstat(idip->fd) error");
             *in_num_blksp = DDPT_COUNT_INDEFINITE;
         } else {
+            sgl_desc reg_in_sdesc( {}, 1 /* bs */);
+            int r;
+
             idip->reg_sz = st.st_size;
+            // make a sdesc with one extent for the whole regular file
+            reg_in_sdesc.append( {0, (uint64_t)st.st_size} );
+            if ((st.st_size > 0) && (false == op->iflagp->nosparse)) {
+                r = reg_scan4holes(idip->fd, reg_in_sdesc, op);
+                if (r)
+                    pr2serr("%s: reg_scan4holes() failed [%d], assume "
+                            "IFILE fully mapped\n", __func__, r);
+            }
             *in_num_blksp = st.st_size / ibs_lb;
             res = st.st_size % ibs_lb;
             if (res) /* round up, for dd_count */
@@ -759,12 +870,12 @@ deep_dry_run_fpos(const char * caller, bool dry_run, bool dir_in,
     const char * cp = caller ? caller : "unknown";
 
     if (fpos >= 0)
-        pr2serr("%s%s offset=%d  %s  fpos=0x%" PRIx64 ", bytes=0x%x,%d  "
+        pr2serr("%s%s offset=%d  %s  fpos=0x%" PRIx64 ", bytes=0x%x[%d]  "
                 "[%s]\n", (dry_run ? "ddr: " : ""), bname, bp_off,
                 (dir_in ? "<<<  " : "  >>>"), (uint64_t)fpos,
                 (uint32_t)nbytes, nbytes, cp);
     else
-        pr2serr("%s%s offset=%d  %s  bytes=0x%x,%d  [%s]\n",
+        pr2serr("%s%s offset=%d  %s  bytes=0x%x[%d]  [%s]\n",
                 (dry_run ? "ddr: " : ""), bname, bp_off,
                 (dir_in ? "<<<  " : "  >>>"), (uint32_t)nbytes, nbytes, cp);
 }
@@ -908,7 +1019,7 @@ coe_cp_read_block_reg(struct opts_t * op, struct cp_state_t * csp,
         } else
             return sg_convert_errno(err);
     } else      /* bytes_read_or_errno > 0 */
-        num_read = (bytes_read_or_errno / ibs) * ibs; /* round down to n*ibs */
+        num_read = (bytes_read_or_errno / ibs) * ibs;/* round down to n*ibs */
 
     k = num_read / ibs;
     if (k > 0) {
@@ -2211,7 +2322,7 @@ cp_construct_pt_zero_buff(struct opts_t * op, int obpt)
  * seek, dd_count adjustments. Returns 0 to start copy, otherwise
  * bypass copy and exit */
 static int
-count_calculate(struct opts_t * op)
+count_calc(struct opts_t * op)
 {
     int64_t in_num_blks = DDPT_COUNT_INDEFINITE;        /* -1 */
     int64_t out_num_blks = DDPT_COUNT_INDEFINITE;
@@ -2361,14 +2472,21 @@ the_end:
     if (vb > 1)
         pr2serr("%s: dd_count=%" PRId64 " [reason: %s]\n", __func__,
                 op->dd_count, reasonp);
-    if ((1 == isglip->elems) && ((isglip->sglp + 0)->num > 0))
-        ;       /* 1 element, hard sgl */
-    else if (isglip->elems < 2) {    /* 1 element soft sgl(in) or no sgl */
+    sgl_sum_scan(isglip, "count_calc[IN]", (op->show_sgl_v2 || vb > 2),
+                 vb > 1);
+    if (isglip->num_unmapped_typ > 0) {
+        pr2serr("No unmapped LBA extents permitted on IFILE (skip=)\n");
+        op->dd_count = 0;
+        return SG_LIB_SYNTAX_ERROR;
+    }
+    if ((1 == isglip->elems) && ((isglip->sglp + 0)->num > 0)) {
+        ; /* 1 element, hard sgl */
+    } else if (isglip->elems < 2) {    /* 1 element soft sgl(in) or no sgl */
         lba = 0;
         if (1 == isglip->elems)
             lba = (isglip->sglp + 0)->lba;
         /* dd_count might be large requiring split into many elements */
-        n = build_sgl(&sgep, op->dd_count, lba);
+        n = build_sgl(&sgep, op->dd_count, lba, EXTENT_TYPE_UNKN);
         if (n < 0)
             return -n;
         else if (n > 0) {       /* need to replace existing sgl */
@@ -2376,7 +2494,8 @@ the_end:
                 free(isglip->sglp);
             isglip->sglp = sgep;
             isglip->elems = n;
-            sgl_sum_scan(isglip, "count_calculate[in]",
+            isglip->already_done = false;
+            sgl_sum_scan(isglip, "count_calc[IN] replace",
                          (op->show_sgl_v2 || vb > 2), vb > 1);
         }
     }
@@ -2386,33 +2505,63 @@ the_end:
         return SG_LIB_LOGIC_ERROR;
     }
 
-    if ((1 == osglip->elems) && ((osglip->sglp + 0)->num > 0))
+    if ((1 == osglip->elems) && ((osglip->sglp + 0)->num > 0)) {
         ;
-    else if (osglip->elems < 2) {
+    } else if (osglip->elems < 2) {
         lba = 0;
         if (1 == osglip->elems)
             lba = (osglip->sglp + 0)->lba;
         if (FT_DEV_NULL & od_type)
-            n = build_degen_sgl(&sgep, lba);
+            n = build_degen_sgl(&sgep, lba, EXTENT_TYPE_UNKN);
         else if (op->odip->limits_xfer)
-            n = build_sgl(&sgep, out_num_blks, lba);
+            n = build_sgl(&sgep, out_num_blks, lba, EXTENT_TYPE_UNKN);
         else
-            n = build_sgl(&sgep, (op->dd_count * ibs) / obs, lba);
+            n = build_sgl(&sgep, (op->dd_count * ibs) / obs, lba,
+                          EXTENT_TYPE_UNKN);
         if (n < 0)
             return -n;
         else if (n > 0) {
+            osglip->already_done = false;
             if (1 == osglip->elems)
                 free(osglip->sglp);
             osglip->sglp = sgep;
             osglip->elems = n;
-            sgl_sum_scan(osglip, "count_calculate[out]",
+            sgl_sum_scan(osglip, "count_calc[OUT]",
                          (op->show_sgl_v2 || vb > 2), vb > 1);
         }
+    } else {
+        sgl_sum_scan(osglip, "count_calc[OUT]",
+                     (op->show_sgl_v2 || vb > 2), vb > 1);
     }
     if ((osglip->elems > 0) && (NULL == osglip->sglp)) {
         pr2serr("%s: out_sg_elems=%d but out_sgl is NULL\n", __func__,
                 osglip->elems);
         return SG_LIB_LOGIC_ERROR;
+    }
+    if (osglip->num_unmapped_typ > 0) {
+        if (osglip->num_unmapped_typ > 1) {
+            pr2serr("Only one unmapped LBA extent permitted on OFILE "
+                    "(seek=)\n");
+            op->dd_count = 0;
+            return SG_LIB_SYNTAX_ERROR;
+        }
+        if (osglip->elems > 1) {
+            if ((osglip->sglp + osglip->elems - 1)->lbae_typ !=
+                EXTENT_TYPE_UNMAPPED) {
+                pr2serr("Unmapped LBA extent on OFILE MUST be last "
+                        "element\n");
+                op->dd_count = 0;
+                return SG_LIB_SYNTAX_ERROR;
+            }
+        }
+        if (FT_REG & od_type) {
+
+        } else {
+            pr2serr("Trailing unmapped LBA extent only permitted for a "
+                    "regular OFILE\n");
+            op->dd_count = 0;
+            return SG_LIB_SYNTAX_ERROR;
+        }
     }
     return 0;
 }
@@ -3569,9 +3718,10 @@ main(int argc, char * argv[])
         sg_rep_invocation(my_name, ddpt_sparse_version_str, argc, argv,
                           stderr);
 
-    ret = ddpt_cl_parse(op, argc, argv, ddpt_sparse_version_str, jf_depth);
+    ret = ddpt_cl_parse(op, argc, argv, ddpt_sparse_version_str, jf_depth,
+                        true /* is_ddpt_sparse */);
     if (op->do_help > 0) {
-        ddpt_usage(op->do_help);
+        ddpt_usage(op->do_help, true /* is_ddpt_sparse */);
         return 0;
     }
 
@@ -3613,6 +3763,27 @@ main(int argc, char * argv[])
 
     install_signal_handlers(op);
 
+    if (op->i_sgli.elems > 0)
+        sgl_sum_scan(&op->i_sgli, "IN", (op->show_sgl_v2 || (vb > 2)),
+                     (vb > 1));
+    if (op->o_sgli.elems > 0)
+        sgl_sum_scan(&op->o_sgli, "OUT", (op->show_sgl_v2 || (vb > 2)),
+                     (vb > 1));
+    if (op->iflagp->self || op->oflagp->self) {
+        /* self trim: move relevant stuff to out */
+        struct sgl_info_t * i_sglip = &op->i_sgli;
+        struct sgl_info_t * o_sglip = &op->o_sgli;
+
+        if (sgl_empty(o_sglip->sglp, o_sglip->elems) &&
+            (! sgl_empty(i_sglip->sglp, i_sglip->elems))) {
+            /* move in sgl to out sgl */
+            *o_sglip = *i_sglip;        /* structure assignment */
+            memset(i_sglip, 0, sizeof(struct sgl_info_t));
+            if (vb)
+                pr2serr("self: moved in sgl to out sgl\n");
+        }
+    }
+
     if (op->has_odx) {
         started_copy = 1;
         if (1 == op->dry_run) { /* let op->dry_run > 1 go deeper */
@@ -3630,9 +3801,9 @@ main(int argc, char * argv[])
     block_size_bpt_check(op);
     sparse_sparing_check(op);
 
-    if ((ret = count_calculate(op))) {
+    if ((ret = count_calc(op))) {
         if (vb)
-            pr2serr("count_calculate() returned %d, exit\n", ret);
+            pr2serr("count_calc() returned %d, exit\n", ret);
         goto cleanup;
     }
 
@@ -3667,7 +3838,8 @@ main(int argc, char * argv[])
 
             sglip->elems = append2sgl(sgepp, sglip->elems,
                                       d_count - sglip->sum,
-                                      sglip->high_lba_p1);
+                                      sglip->high_lba_p1, EXTENT_TYPE_UNKN);
+            sglip->already_done = false;
             if (sglip->elems < 0) {
                 ret = -sglip->elems;
                 goto cleanup;
@@ -3682,10 +3854,14 @@ main(int argc, char * argv[])
             struct sgl_info_t * sglip = &op->o_sgli;
             struct scat_gath_elem ** sgepp = &sglip->sglp;
             struct scat_gath_elem * hold_sgep = *sgepp;
+            uint8_t lbae_typ = EXTENT_TYPE_UNKN;
 
+            if (sglip->elems > 0) /* copy former last lbae_typ to new last */
+                lbae_typ = (sglip->sglp + sglip->elems - 1)->lbae_typ;
             sglip->elems = append2sgl(sgepp, sglip->elems,
                                       odd_count - sglip->sum,
-                                      sglip->high_lba_p1);
+                                      sglip->high_lba_p1, lbae_typ);
+            sglip->already_done = false;
             if (sglip->elems < 0) {
                 ret = -sglip->elems;
                 goto cleanup;
@@ -3702,7 +3878,8 @@ main(int argc, char * argv[])
 
         sglip->elems = append2sgl(sgepp, sglip->elems,
                                   DDPT_BIGGEST_CONTINUAL,
-                                  sglip->high_lba_p1);
+                                  sglip->high_lba_p1, EXTENT_TYPE_UNKN);
+        sglip->already_done = false;
         if (sglip->elems < 0) {
             ret = -sglip->elems;
             goto cleanup;
@@ -3800,10 +3977,36 @@ main(int argc, char * argv[])
     if (1 == op->dry_run) {     /* let op->dry_run > 1 go deeper */
         if (! op->quiet)
             pr2serr("Bypass copy due to --dry-run\n");
-    } else if (op->has_xcopy)
+    } else if (op->has_xcopy) {
         ret = do_xcopy_lid1(op);
-    else
+    } else {
         ret = do_rw_copy(op);
+
+        /* check for trailing unmapped extent on OFILE */
+        if ((0 == ret) && (FT_REG & op->odip->d_type) &&
+            (1 == op->o_sgli.num_unmapped_typ)) {
+            struct sgl_info_t * sglip = &op->o_sgli;
+            const int o_elems = sglip->elems;
+
+            if (o_elems > 0) {
+                struct scat_gath_elem * sgep = sglip->sglp + o_elems - 1;
+
+                if (EXTENT_TYPE_UNMAPPED == sgep->lbae_typ) {
+                    off_t off = (sgep->lba + sgep->num) * op->obs_pi;
+
+                    if (ftruncate(op->odip->fd, off) < 0) {
+                        int err = errno;
+                        pr2serr("could not ftruncate %s trailing unmap: %s\n",
+                                op->odip->fn, safe_strerror(err));
+                        ret = sg_convert_errno(err);
+                        goto the_end;
+                    } else if (vb > 0)
+                        pr2serr("ftruncate(%s, %" PRId64 ") success "
+                                "trailing unmap\n",  op->odip->fn, off);
+                }
+            }
+        }
+    }
 /* Copy done here ^^^^^^^^^^^^^^^^^^^ */
 
     if (op->progress > 0)

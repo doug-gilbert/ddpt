@@ -50,8 +50,9 @@
 
 
 static void
-ddpt_usage_flags1()
+ddpt_usage_flags1(bool is_ddpt_sparse)
 {
+    if (is_ddpt_sparse) { }   /* suppress warning */
     pr2serr("FLAGS: (arguments to iflag= and oflag=; may be comma "
             "separated)\n"
             "   00 (i)         input will be all 0x0 bytes\n"
@@ -85,7 +86,7 @@ ddpt_usage_flags1()
 }
 
 static void
-ddpt_usage_flags2()
+ddpt_usage_flags2(bool is_ddpt_sparse)
 {
     pr2serr("   nocache        use posix_fadvise(POSIX_FADV_DONTNEED)\n"
             "   nocreat (o)    OFILE must exist, it will not be created\n"
@@ -96,7 +97,11 @@ ddpt_usage_flags2()
             "   nopad          inhibits tapes blocks less than OBS being "
             "padded\n"
             "   norcap (pt)    do not invoke SCSI READ CAPACITY command\n"
-            "   nowrite (o)    bypass all writes to OFILE\n"
+           );
+    if (is_ddpt_sparse)
+        pr2serr("   nosparse       suppress sparse processing on IFILE or "
+                "OFILE\n");
+    pr2serr("   nowrite (o)    bypass all writes to OFILE\n"
             "   null           does nothing, place holder\n"
             "   odx            request xcopy(LID4) based on POPULATE TOKEN "
             "(disk->ROD)\n"
@@ -137,7 +142,7 @@ ddpt_usage_flags2()
 }
 
 void
-ddpt_usage(int help)
+ddpt_usage(int help, bool is_ddpt_sparse)
 {
     if (help < 2)
         goto primary_help;
@@ -147,12 +152,14 @@ ddpt_usage(int help)
         goto tertiary_help;
 
 primary_help:
-#ifdef DDPT_SPARSE
-    pr2serr("Usage: "
+    if (is_ddpt_sparse) {
+        pr2serr(
+            "Usage: "
             "ddpt_sparse  [bpt=BPT[,OBPC]] [bs=BS] [cdbsz=IO_CDBSZ] "
             "[cdl=CDL]\n");
-#else
-    pr2serr("Usage: "
+    } else {
+        pr2serr(
+            "Usage: "
             "ddpt  [bpt=BPT[,OBPC]] [bs=BS] [cdbsz=IO_CDBSZ] [cdl=CDL]\n"
             "             [coe=0|1|2] [coe_limit=CL] [conv=CONVS] "
             "[count=COUNT]\n"
@@ -177,8 +184,8 @@ primary_help:
 #else
             "             [--verify] [--version] [--xcopy] [ddpt] [JF]\n"
 #endif
-           );
-#endif  // not DDPT_SPARSE
+               );
+    }
     pr2serr("  where the main operands are:\n"
             "    bpt         input Blocks Per Transfer (BPT) (def: 128 when "
             "IBS is 512)\n"
@@ -316,12 +323,12 @@ secondary_help:
             "decides)\n"
             "    to          xcopy, odx: timeout in seconds (def: 600 "
             "(10 mins))\n\n");
-    ddpt_usage_flags1();
+    ddpt_usage_flags1(is_ddpt_sparse);
     pr2serr("... continued on next page (use '-hhh')\n");
     return;
 tertiary_help:
     pr2serr("FLAGS: (continued)\n");
-    ddpt_usage_flags2();
+    ddpt_usage_flags2(is_ddpt_sparse);
 
     pr2serr("CONVS:\n"
             "   fdatasync      same as oflag=fdatasync\n"
@@ -369,111 +376,6 @@ argcargv(char * cmd_line, char ** argv, int max_args)
         p2 = strtok(0, " ");
     }
     return argc;
-}
-
-/* Allocates and then populates a scatter gether list (array) and returns
- * it via *sgl_pp. Return of 0 is okay, else error number (in which case
- * NULL is written to *sgl_pp) . */
-static int
-skip_seek(struct opts_t * op, const char * key, const char * buf,
-          struct scat_gath_elem ** sgl_pp, int * num_elems_p,
-          bool ignore_verbose)
-{
-    bool def_hex = false;
-    int len, err;
-    int vb = op->verbose;  /* needs to appear before skip/seek= on cl */
-    int64_t ll;
-    const char * cp;
-
-    if (ignore_verbose)
-        vb = 0;
-    len = (int)strlen(buf);
-    if ((('-' == buf[0]) && (1 == len)) || ((len > 1) && ('@' == buf[0])) ||
-        ((len > 2) && ('H' == toupper((uint8_t)buf[0])) && ('@' == buf[1]))) {
-        if ('H' == toupper((uint8_t)buf[0])) {
-            cp = buf + 2;
-            def_hex = true;
-        } else if ('-' == buf[0])
-            cp = buf;
-        else
-            cp = buf + 1;
-        *sgl_pp = file2sgl(cp, def_hex, op->flexible, num_elems_p, &err,
-                           true);
-        if (NULL == *sgl_pp) {
-            pr2serr("bad argument to '%s=' [err=%d]\n", key, err);
-            return err ? err : SG_LIB_SYNTAX_ERROR;
-        }
-        if (vb > 1) {
-            int nn = *num_elems_p;
-
-            pr2serr("%s: file, %d sgl element%s\n", key, nn,
-                    (nn == 1 ? "" : "s"));
-        }
-    } else if (num_either_ch_in_str(buf, len, ',', ' ') > 0) {
-        *sgl_pp = cl2sgl(buf, num_elems_p, vb > 0);
-        if (NULL == *sgl_pp) {
-            pr2serr("bad command line argument to '%s='\n", key);
-            return SG_LIB_SYNTAX_ERROR;
-        }
-        if (vb > 1) {
-            int nn = *num_elems_p;
-
-            pr2serr("%s: cli, %d sgl element%s\n", key, nn,
-                    (nn == 1 ? "" : "s"));
-        }
-    } else {    /* single number on command line (e.g. skip=1234) */
-        *sgl_pp = (struct scat_gath_elem *)
-                                calloc(1, sizeof(struct scat_gath_elem));
-        if (NULL == *sgl_pp) {
-            pr2serr("No memory available for '%s='\n", key);
-            return sg_convert_errno(ENOMEM);
-        }
-        ll = sg_get_llnum(buf);
-        if (-1LL == ll) {
-            pr2serr("bad argument to '%s='\n", key);
-            return SG_LIB_SYNTAX_ERROR;
-        }
-        if (ll > MAX_COUNT_SKIP_SEEK) {
-            pr2serr("bad argument to '%s=' it is > %"
-                    PRId64 "\n", key, MAX_COUNT_SKIP_SEEK);
-            return SG_LIB_SYNTAX_ERROR;
-        }
-        (*sgl_pp)->lba = (uint64_t)ll;
-        *num_elems_p = 1;
-        if (vb > 1)
-            pr2serr("%s: singleton, half a degenerate sgl element\n", key);
-    }
-    return 0;
-}
-
-static int
-do_skip(struct opts_t * op, const char * key, const char * buf,
-        bool ignore_vb)
-{
-    int vb = op->verbose;
-    int ret;
-
-    ret = skip_seek(op, key, buf, &op->i_sgli.sglp, &op->i_sgli.elems,
-                    ignore_vb);
-    if (0 == ret)
-        sgl_sum_scan(&op->i_sgli, key, (op->show_sgl_v2 || (vb > 2)),
-                     (! ignore_vb) && (vb > 1));
-    return ret;
-}
-
-static int
-do_seek(struct opts_t * op, const char * key, const char * buf,
-        bool ignore_vb)
-{
-    int vb = op->verbose;
-    int ret;
-
-    ret = skip_seek(op, key, buf, &op->o_sgli.sglp, &op->o_sgli.elems,
-                    ignore_vb);
-    if (0 == ret)
-        sgl_sum_scan(&op->o_sgli, key, (op->show_sgl_v2 || (vb > 2)),
-                     (! ignore_vb) && (vb > 1));
-    return ret;
 }
 
 /* Process arguments given to 'conv=" operand. Returns true on success,
@@ -538,7 +440,7 @@ conv_process(const char * arg, struct flags_t * ifp, struct flags_t * ofp)
 /* Process arguments given to 'iflag=" and 'oflag=" operands. Returns true
  * on success, false on error. */
 static bool
-flags_process(const char * arg, struct flags_t * fp)
+flags_process(const char * arg, struct flags_t * fp, bool is_ddpt_sparse)
 {
     char buff[256];
     char * cp;
@@ -608,6 +510,8 @@ flags_process(const char * arg, struct flags_t * fp)
             fp->nopad = true;
         else if (0 == strcmp(cp, "norcap"))
             fp->norcap = true;
+        else if (is_ddpt_sparse && (0 == strcmp(cp, "nosparse")))
+            fp->nosparse = true;
         else if (0 == strcmp(cp, "nowrite"))
             fp->nowrite = true;
         else if (0 == strcmp(cp, "null"))       /* ignore */
@@ -661,8 +565,8 @@ flags_process(const char * arg, struct flags_t * fp)
         else if (0 == strcmp(cp, "00"))
             fp->zero = true;
         else if (0 == strcmp(cp, "?")) {
-            ddpt_usage_flags1();
-            ddpt_usage_flags2();
+            ddpt_usage_flags1(is_ddpt_sparse);
+            ddpt_usage_flags2(is_ddpt_sparse);
             return false;
         } else {
             pr2serr("unrecognised flag: %s\n", cp);
@@ -756,8 +660,6 @@ cl_sanity_defaults(struct opts_t * op)
     char b[80];
     struct flags_t * ifp = op->iflagp;
     struct flags_t * ofp = op->oflagp;
-    struct sgl_info_t * i_sglip = &op->i_sgli;
-    struct sgl_info_t * o_sglip = &op->o_sgli;
 
     cp = getenv(DDPT_DEF_BS);
     if (cp) {
@@ -865,14 +767,6 @@ cl_sanity_defaults(struct opts_t * op)
 
         if ('\0' == op->odip->fn[0])
             sg_strscpy(op->odip->fn, op->idip->fn, INOUTF_SZ);
-        if (sgl_empty(o_sglip->sglp, o_sglip->elems) &&
-            (! sgl_empty(i_sglip->sglp, i_sglip->elems))) {
-            /* move in sgl to out sgl */
-            *o_sglip = *i_sglip;        /* structure assignment */
-            memset(i_sglip, 0, sizeof(struct sgl_info_t));
-            if (vb)
-                pr2serr("self: moved in sgl to out sgl\n");
-        }
     }
     if (ofp->wsame16)
         ofp->sparse += 2;
@@ -1039,12 +933,12 @@ cl_sanity_defaults(struct opts_t * op)
         return SG_LIB_SYNTAX_ERROR;
     }
     if (0 == op->i_sgli.elems) {
-        ret = do_skip(op, "def_skip", "0", true);
+        ret = do_skip(op, "def_skip", "0");
         if (ret)
             return ret;
     }
     if (0 == op->o_sgli.elems) {
-        ret = do_seek(op, "def_seek", "0", true);
+        ret = do_seek(op, "def_seek", "0");
         if (ret)
             return ret;
     }
@@ -1066,7 +960,7 @@ any_non_ascii(const char * cp, int len)
 
 static int
 jf_parse(struct opts_t * op, const char * jf_name, const char * version_str,
-         int jf_depth, int cl_pos)
+         int jf_depth, int cl_pos, bool is_ddpt_sparse)
 {
     bool first_real;
     int k, len, off, rlen, argc, err;
@@ -1156,7 +1050,8 @@ jf_parse(struct opts_t * op, const char * jf_name, const char * version_str,
         argv[0] = bb;
         argc = argcargv(b + off, argv + 1, DDPT_MAX_JF_ARGS_PER_LINE - 1);
         ++argc;
-        ret = ddpt_cl_parse(op, argc, argv, version_str, jf_depth);
+        ret = ddpt_cl_parse(op, argc, argv, version_str, jf_depth,
+                            is_ddpt_sparse);
         if (ret) {
             pr2serr("failed parsing job file %s ", jf_name);
             if ((jf_depth > 1) || (vb > 3))
@@ -1186,16 +1081,17 @@ jf_parse(struct opts_t * op, const char * jf_name, const char * version_str,
  * > 0 for (syntax) error and -1 for early exit (e.g. after '--help') */
 int
 ddpt_cl_parse(struct opts_t * op, int argc, char * argv[],
-              const char * version_str, int jf_depth)
+              const char * version_str, int jf_depth, bool is_ddpt_sparse)
 {
     bool parsed, parsed_2;
     bool no_more_options = false;
-    bool seek_seen = false;
-    bool skip_seen = false;
     char str[STR_SZ];
     char * key;
     char * buf;
     char * cp;
+    const char * ccp;
+    const char * seek_eq = NULL;
+    const char * skip_eq = NULL;
     int k, n, keylen, res, orig_strlen;
     int64_t i64;
     struct flags_t * ifp = op->iflagp;
@@ -1442,21 +1338,19 @@ ddpt_cl_parse(struct opts_t * op, int argc, char * argv[],
             } else
                 sg_strscpy(op->idip->fn, buf, INOUTF_SZ);
         } else if (0 == strcmp(key, "iflag")) {
-            if (! flags_process(buf, ifp)) {
+            if (! flags_process(buf, ifp, is_ddpt_sparse)) {
                 pr2serr("bad argument to 'iflag='\n");
                 return SG_LIB_SYNTAX_ERROR;
             }
         } else if (0 == strcmp(key, "intio"))
             op->interrupt_io = sg_get_num(buf);
         else if (0 == strcmp(key, "iseek")) {
-            if (skip_seen) {
+            if (skip_eq) {
                 pr2serr("Only one skip= (or iseek=) argument please\n");
                 return SG_LIB_CONTRADICT;
             }
-            res = do_skip(op, key, buf, false);
-            if (res)
-                return res;
-            skip_seen = true;
+            /* want other command line arguments processed before do_skip */
+            skip_eq = argv[k];
         } else if (0 == strcmp(key, "ito")) {
             n = sg_get_num(buf);
             if (-1 == n) {
@@ -1509,19 +1403,17 @@ ddpt_cl_parse(struct opts_t * op, int argc, char * argv[],
             } else
                 sg_strscpy(op->o2dip->fn, buf, INOUTF_SZ);
         } else if (0 == strcmp(key, "oflag")) {
-            if (! flags_process(buf, ofp)) {
+            if (! flags_process(buf, ofp, is_ddpt_sparse)) {
                 pr2serr("bad argument to 'oflag='\n");
                 return SG_LIB_SYNTAX_ERROR;
             }
         } else if (0 == strcmp(key, "oseek")) {
-            if (seek_seen) {
+            if (seek_eq) {
                 pr2serr("Only one seek= (or oseek=) argument please\n");
                 return SG_LIB_CONTRADICT;
             }
-            res = do_seek(op, key, buf, false);
-            if (res)
-                return res;
-            seek_seen = true;
+            /* want other command line arguments processed before do_seek */
+            seek_eq = argv[k];
         } else if (0 == strcmp(key, "prio")) {
             n = sg_get_num(buf);
             if ((n < 0) || (n > 7)) {
@@ -1598,23 +1490,19 @@ ddpt_cl_parse(struct opts_t * op, int argc, char * argv[],
             }
             op->rod_type_given = true;
         } else if (0 == strcmp(key, "seek")) {
-            if (seek_seen) {
+            if (seek_eq) {
                 pr2serr("Only one seek= (or oseek=) argument please\n");
                 return SG_LIB_CONTRADICT;
             }
-            res = do_seek(op, key, buf, false);
-            if (res)
-                return res;
-            seek_seen = true;
+            /* want other command line arguments processed before do_seek */
+            seek_eq = argv[k];
         } else if (0 == strcmp(key, "skip")) {
-            if (skip_seen) {
+            if (skip_eq) {
                 pr2serr("Only one skip= (or iseek=) argument please\n");
                 return SG_LIB_CONTRADICT;
             }
-            res = do_skip(op, key, buf, false);
-            if (res)
-                return res;
-            skip_seen = true;
+            /* want other command line arguments processed before do_skip */
+            skip_eq = argv[k];
         } else if (0 == strcmp(key, "status")) {
             if (! status_process(buf, op)) {
                 pr2serr("bad argument to 'status='\n");
@@ -1663,7 +1551,8 @@ skip_name_eq_value:
             if (strlen(buf) > 0) {
                 if (0 == jf_depth)
                     op->jf_given = true;
-                res = jf_parse(op, buf, version_str, jf_depth, k);
+                res = jf_parse(op, buf, version_str, jf_depth, k,
+                               is_ddpt_sparse);
                 if (res)
                     return res;
             } else {
@@ -1781,7 +1670,8 @@ bypass_options:
             } else {
                 if (0 == jf_depth)
                     op->jf_given = true;
-                res = jf_parse(op, str, version_str, jf_depth, k);
+                res = jf_parse(op, str, version_str, jf_depth, k,
+                               is_ddpt_sparse);
                 if (res)
                     return res;
             }
@@ -1791,6 +1681,21 @@ bypass_options:
                 pr2serr("For more information use '--help'\n");
             return SG_LIB_SYNTAX_ERROR;
         }
-    }   /* end of for loop on command line operands, options + arguments */
+    }   /* <<<<< end of for loop on command line elements */
+
+    if (skip_eq) {
+        ccp = strchr(skip_eq, '=');
+        sg_strscpy(str, skip_eq, ccp + 1 - skip_eq);
+        res = do_skip(op, str, ccp + 1);
+        if (res)
+            return res;
+    }
+    if (seek_eq) {
+        ccp = strchr(seek_eq, '=');
+        sg_strscpy(str, seek_eq, ccp + 1 - seek_eq);
+        res = do_seek(op, str, ccp + 1);
+        if (res)
+            return res;
+    }
     return (0 == jf_depth) ? cl_sanity_defaults(op) : 0;
 }

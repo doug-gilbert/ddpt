@@ -18,8 +18,9 @@
 #
 # Environment variables that may be overridden by caller:
 #    DDPT         default: $( command -v ddpt )
-#    DDPT_OPTS    default: ""; command line options -d and -q appended
 #    DDPT_ARG     default: ""; command line option -a argument appended
+#    DDPT_OPTS    default: ""; command line options -d and -q appended
+#    DDPT_SPARSE  default: $( command -v ddpt_sparse )
 #
 # and these Environment variables are consumed by the ddpt utility:
 #    DDPT_DEF_BS        the default block size is 512 bytes, this overrides
@@ -29,7 +30,7 @@
 # dpg 20180714
 
 VERBOSE="0"
-VERSION="1.05 20260610 [r421]"
+VERSION="1.06 20261212 [r437]"
 VB_ARG=""
 DDPT_OPTS=""
 
@@ -277,6 +278,12 @@ else
     DDPT=$( command -v ddpt )
 fi
 
+if [[ "${DDPT_SPARSE}" ]] ; then
+    echoerr "Instead of ddpt_sparse using DDPT_SPARSE=${DDPT_SPARSE}"
+else
+    DDPT_SPARSE=$( command -v ddpt_sparse )
+fi
+
 if [[ ! "${RUN}" ]] ; then
     echoerr ""
     echoerr "Since --run option not given will exit now with preparation done"
@@ -469,6 +476,31 @@ if [[ ${RES} -ne 0 ]] ; then
 fi
 echoerr ""
 
+# Assume '${HOME}/prep_unmap.bin' is in a file system that supports
+# representing holes in regular files. For this purpose /tmp is not suitable
+# as it is tyically of type tmpfs that does not supports holes. Unlike the
+# many tests above this test does not rquire root permissions.
+OFILE=${HOME}/prep_unmap.bin
+rm -f ${OFILE}
+set -x
+${DDPT} "${opts[@]}" if=/dev/urandom of=${OFILE} bs=512 seek=0,512,1024,1024,4096,1024U "${args[@]}" 
+set +x
+RES=$?
+if [[ ${RES} -ne 0 ]] ; then
+    pr_exit_stat "${DDPT}" "${RES}"
+    exit ${RES}
+fi
+set -x
+filefrag -v ${OFILE}
+ls -l ${OFILE}
+du -sh ${OFILE}
+set +x
+echoerr "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+set -x
+${DDPT_SPARSE} "${opts[@]}" if=${OFILE} bs=512 "${args[@]}" -vv
+set +x
+echoerr "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+echoerr ""
 
 #
 # throw away stdout and stderr: > /dev/null 2>&1

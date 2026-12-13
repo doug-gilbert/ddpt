@@ -342,7 +342,7 @@ do_write2o_sgl(const char * bname, const char * extra, bool use_elem_opt,
     } else {    /* simply output all of o_sgl to file */
         if (op->document)
             fprintf(fp, "# %d sgl element%s, one element (LBA,NUM) per "
-                    "line\n", n, (1 == n ? "" : "s"));
+                    "line\n#\n", n, (1 == n ? "" : "s"));
         for (k = 0; k < n; ++k)
             output_sge_f(fp, &o_sgl[k], op->do_hex, op->verbose);
     }
