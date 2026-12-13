@@ -3342,7 +3342,8 @@ dWordHex(const uint16_t* words, int num, int no_ascii, bool swapb)
  * Handles zero and positive values up to 2**31-1 .
  * Experimental: left argument (must in with hexadecimal digit) added
  * to, or multiplied, by right argument. No embedded spaces.
- * Examples: '3+1k' (evaluates to 1027) and '0x34+1m'. */
+ * Examples: '3+1k' (evaluates to 1027) and '0x34+1m'.
+ * N.B. Does NOT accept trailing 'U' or 'u' while sg_get_llnum() does. */
 int
 sg_get_num(const char * buf)
 {
@@ -3367,8 +3368,6 @@ sg_get_num(const char * buf)
         buf += n;
         len -= n;
     }
-    /* following hack to keep C++ happy */
-    // cp = strpbrk((char *)buf, " \t,#-");
     cp = strpbrk(buf, " \t,#-");
     if (cp) {
         len = cp - buf;
@@ -3459,7 +3458,7 @@ sg_get_num(const char * buf)
             }
             return -1;
         default:
-            pr2ws("unrecognized multiplier\n");
+            pr2ws("unrecognized multiplier: '%c'\n", c);
             return -1;
         }
     }
@@ -3531,8 +3530,7 @@ sg_get_llnum(const char * buf)
         buf += n;
         len -= n;
     }
-    /* following cast hack to keep C++ happy */
-    cp = strpbrk(buf, " \t,#-");
+    cp = strpbrk(buf, " \t,#-Uu");
     if (cp) {
         len = cp - buf;
         n = (int)sizeof(lb) - 1;
@@ -3572,6 +3570,7 @@ sg_get_llnum(const char * buf)
 
         switch (c) {
         case 'C':
+        case 'U':    /* allow trailing U to indicate unmapped for sgl_s */
             return num;
         case 'W':
             return num * 2;
@@ -3644,7 +3643,7 @@ sg_get_llnum(const char * buf)
             }
             return -1LL;
         default:
-            pr2ws("unrecognized multiplier\n");
+            pr2ws("unrecognized multiplier: '%c'\n", c);
             return -1LL;
         }
     }
