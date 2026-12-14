@@ -22,7 +22,7 @@ extern "C" {
 static inline bool sg_is_errno_storage_err(int unix_errno)
 {
     if (unix_errno < 0)
-	unix_errno = -unix_errno;
+        unix_errno = -unix_errno;
     switch (unix_errno) {
     case EIO:
 #ifndef EREMOTEIO
@@ -30,10 +30,15 @@ static inline bool sg_is_errno_storage_err(int unix_errno)
 #else
     case EREMOTEIO:
 #endif
+#ifdef SG_LIB_FREEBSD
+    case ENOATTR:
+        return true;
+#elif defined(ENODATA)
     case ENODATA:
-	return true;
+        return true;
+#endif
     default:
-	return false;
+        return false;
     }
 }
 

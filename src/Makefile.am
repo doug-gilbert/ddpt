@@ -23,7 +23,7 @@ endif
 ## CXX = clang++
 
 # -std=<s> can be c99, c11, c14, gnu11, etc. Default is gnu89 (gnu90 is the same)
-AM_CPPFLAGS = -iquote ${top_srcdir}/include -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 $(DBG_CPPFLAGS)
+AM_CPPFLAGS = -iquote ${top_srcdir}/include -iquote ${top_srcdir}/json_parser -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 $(DBG_CPPFLAGS)
 AM_CFLAGS = -Wall -W $(DBG_CFLAGS)
 AM_CXXFLAGS = -Wall -W $(DBG_CFLAGS_FOR_CXX) -std=c++11
 ## AM_CXXFLAGS = -Wall -W $(DBG_CFLAGS_FOR_CXX) -std=c++20

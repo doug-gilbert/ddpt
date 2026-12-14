@@ -61,7 +61,7 @@
 #include <sys/stat.h>
 
 
-static const char * ddpt_sparse_version_str = "0.98 20261212 [svn: r437]";
+static const char * ddpt_sparse_version_str = "0.98 20261213 [svn: r438]";
 
 static const char * my_name = "ddpt_sparse: ";
 
@@ -147,6 +147,7 @@ static int cp_read_of_block_reg(struct opts_t * op, struct cp_state_t * csp,
 static int
 reg_scan4holes(int fd, sgl_desc & sdesc, const struct opts_t * op)
 {
+#ifdef HAVE_SEEK_HOLE
     bool lseek_success = false;
     const int vb = op->verbose;
     int err { };
@@ -179,7 +180,7 @@ reg_scan4holes(int fd, sgl_desc & sdesc, const struct opts_t * op)
                 /* No more data: remainder is a hole. */
                 num = end - cur;
                 if (1 == sdesc.size())
-                    sdesc.get_sgl()[0] = {(uint64_t)cur, num};
+                    sdesc.get_sgl()[0] = {(uint64_t)cur, {num}};
                 else
                     sdesc.append(lba_extent_w_typ((uint64_t)cur, num,
                                                   EXTENT_TYPE_UNMAPPED));
@@ -240,6 +241,12 @@ fini:
         pr2serr("%s: trailing lseek(SEEK_SET) failed errno=%d", __func__,
                 errno);
     return err;
+#else  /* _not_ HAVE_SEEK_HOLE */
+    if (fd) { }              // dummy to suppress warning
+    if (sdesc.bs()) { }
+    if (op) { }
+    return 0;
+#endif  /* HAVE_SEEK_HOLE */
 }
 
 /* Returns open input file descriptor (>= 0) or a negative value

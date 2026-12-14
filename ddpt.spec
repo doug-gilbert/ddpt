@@ -53,7 +53,7 @@ fi
 %{_mandir}/man8/*
 
 %changelog
-* Sat Dec 12 2026 - dgilbert at interlog dot com
+* Sun Dec 13 2026 - dgilbert at interlog dot com
 - see ChangeLog
   * ddpt-0.98
 * Wed Apr 21 2021 - dgilbert at interlog dot com

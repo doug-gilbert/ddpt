@@ -55,7 +55,7 @@
 #endif
 
 
-static const char * ddpt_version_str = "0.98 20261212 [svn: r437]";
+static const char * ddpt_version_str = "0.98 20261213 [svn: r438]";
 
 static const char * my_name = "ddpt: ";
 

@@ -8,6 +8,7 @@ include ( CMakePackageConfigHelpers )
 include ( GNUInstallDirs )
 include ( CheckIncludeFile )
 include ( CheckFunctionExists )
+include ( CheckSymbolExists )
 include ( CheckCSourceCompiles )
 find_package ( PkgConfig )
 
@@ -67,6 +68,9 @@ if (ENABLE_WIN32_SPT_DIRECT)
     set(WIN32_SPT_DIRECT 1)
 endif (ENABLE_WIN32_SPT_DIRECT)
 
+set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+check_symbol_exists(SEEK_HOLE "unistd.h" HAVE_SEEK_HOLE)
+unset(CMAKE_REQUIRED_DEFINITIONS)
 
 CHECK_INCLUDE_FILE( "byteswap.h" HAVE_BYTESWAP_H )
 CHECK_INCLUDE_FILE( "getopt.h" HAVE_GETOPT_H )    # non-standard but common

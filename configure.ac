@@ -44,7 +44,23 @@ char buf[16];
 return getrandom(buf, sizeof(buf), 0);
 ]])], [
 		AC_MSG_RESULT(yes)
-		AC_DEFINE_UNQUOTED(HAVE_GETRANDOM, 1, [Define to 1 if you have the `getrandom' function])], [
+		AC_DEFINE_UNQUOTED(HAVE_GETRANDOM, 1, [Define to 1 if you have the 'getrandom' function])], [
+		AC_MSG_RESULT(no)
+		])
+}
+
+check_for_lseek_hole() {
+	AC_CHECK_HEADERS([unistd.h])
+	AC_MSG_CHECKING([for lseek(SEEK_HOLE)])
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#define _GNU_SOURCE 1
+#include <unistd.h>
+]], [[
+int fd = 1;
+return lseek(fd, 0, SEEK_HOLE);
+]])], [
+		AC_MSG_RESULT(yes)
+		AC_DEFINE_UNQUOTED(HAVE_LSEEK_HOLE, 1, [Define to 1 if you have the 'lseek(SEEK_HOLE)' compiles])], [
 		AC_MSG_RESULT(no)
 		])
 }
@@ -88,6 +104,8 @@ check_for___u64() {
 	],
 	[AC_MSG_RESULT(no)])
 }
+
+check_for_lseek_hole
 
 case "${host}" in
 	*-*-android*)

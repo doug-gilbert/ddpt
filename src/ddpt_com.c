@@ -2078,12 +2078,12 @@ cl2sgl(const char * inp, int * arr_elemsp, bool b_vb)
             else if (c2p && (c2p < cp))
                 cp = c2p;
             if (cp && (cp > lcp))
-                unmapped = ('U' == toupper(*(cp - 1)));
+                unmapped = ('U' == toupper((uint8_t)*(cp - 1)));
             else {
                 int m = (int)strlen(lcp);
 
                 if (m > 0)
-                    unmapped = ('U' == toupper(lcp[m - 1]));
+                    unmapped = ('U' == toupper((uint8_t)lcp[m - 1]));
                 else
                     unmapped = false;
             }
@@ -2255,12 +2255,12 @@ file2sgl_helper(FILE * fp, const char * fnp, bool def_hex, bool flexible,
                     else if (c2p && (c2p < cp))
                         cp = c2p;
                     if (cp && (cp > lcp))
-                        unmapped = ('U' == toupper(*(cp - 1)));
+                        unmapped = ('U' == toupper((uint8_t)*(cp - 1)));
                     else {
                         int q = (int)strlen(lcp);
 
                         if (q > 0)
-                            unmapped = ('U' == toupper(lcp[q - 1]));
+                            unmapped = ('U' == toupper((uint8_t)lcp[q - 1]));
                         else
                             unmapped = false;
                     }
@@ -2711,7 +2711,7 @@ cp_via_sgl_iter(struct dev_info_t * dip, struct cp_state_t * csp,
     else
         sgep = NULL;
     if ((e_ind >= elems) ||
-        (sgep && (n_blks + itp->it_bk_off > sgep->num))) {
+        (sgep && (n_blks + itp->it_bk_off > (int64_t)sgep->num))) {
         if ((e_ind == elems) && (0 == itp->it_bk_off)) {
             if (vb > 2)
                 pr2serr("%s: [%s] iterator at end\n", __func__, arg_str);

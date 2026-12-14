@@ -62,6 +62,7 @@
 #cmakedefine HAVE_SETMODE 1
 #cmakedefine HAVE__SETMODE 1
 #cmakedefine WIN32_SPT_DIRECT 1
+#cmakedefine HAVE_SEEK_HOLE 1
 
 #cmakedefine COMP_GCC 1
 #cmakedefine COMP_CLANG 1
